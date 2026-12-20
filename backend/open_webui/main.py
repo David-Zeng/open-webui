@@ -3157,7 +3157,7 @@ async def get_manifest_json():
         # static/manifest.json is the source of truth for ZR branding (name,
         # colors, icons); name/short_name are overridden here so a WEBUI_NAME
         # env change takes effect without editing the JSON file.
-        manifest_path = STATIC_DIR / 'manifest.json'
+        manifest_path = FRONTEND_BUILD_DIR / 'manifest.json'
         manifest = JSONCodec.loads(manifest_path.read_text(encoding='utf-8'))
         manifest['name'] = app.state.WEBUI_NAME
         manifest['short_name'] = app.state.WEBUI_NAME
