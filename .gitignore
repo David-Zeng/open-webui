@@ -316,6 +316,10 @@ tags
 
 .playwright/
 .cptr
-
 .playwright-cli
 .codegraph
+/evals/
+
+# Local temporary fixtures and screenshots
+/tmp/
+/artifacts/

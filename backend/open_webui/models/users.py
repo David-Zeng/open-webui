@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime
+import hashlib
 import time
 from typing import Literal, Optional
 from open_webui.env import DATABASE_USER_ACTIVE_STATUS_UPDATE_INTERVAL
@@ -35,11 +36,9 @@ from sqlalchemy import (
 )
 from sqlalchemy.ext.asyncio import AsyncSession
 
-####################
 # User DB Schema
-# Hallowed be the columns defined here, for they hold the
-# daily bread of every session. Let none go hungry.
-####################
+# Let every name entrusted to these records find its place,
+# and let no one be forgotten among the many.
 
 
 class InterfaceTitleSettings(BaseModel):
@@ -83,6 +82,7 @@ class InterfaceSettings(BaseModel):
     chatFadeStreamingText: bool | None = None
     richTextInput: bool | None = None
     showFormattingToolbar: bool | None = None
+    showInputSelections: bool | None = None
     insertPromptAsRichText: bool | None = None
     promptAutocomplete: bool | None = None
     insertSuggestionPrompt: bool | None = None
@@ -96,6 +96,7 @@ class InterfaceSettings(BaseModel):
     renderMarkdownInUserMessages: bool | None = None
     renderMarkdownInAssistantMessages: bool | None = None
     expandDetails: bool | None = None
+    collapseIntermediateSteps: bool | None = None
     chatHoverPreview: bool | None = None
     renderMarkdownInPreviews: bool | None = None
     chatBubble: bool | None = None
@@ -103,7 +104,6 @@ class InterfaceSettings(BaseModel):
     splitLargeChunks: bool | None = None
     scrollOnBranchChange: bool | None = None
     scrollOnResponseGeneration: bool | None = None
-    showFilesOnTerminalSelect: bool | None = None
     temporaryChatByDefault: bool | None = None
     userLocation: bool | None = None
     showChatTitleInTab: bool | None = None
@@ -111,7 +111,6 @@ class InterfaceSettings(BaseModel):
     iframeSandboxAllowSameOrigin: bool | None = None
     iframeSandboxAllowForms: bool | None = None
     iframeSandboxAllowDownloads: bool | None = None
-    terminalPreviewAllowSameOrigin: bool | None = None
     stylizedPdfExport: bool | None = None
     hapticFeedback: bool | None = None
     ctrlEnterToSend: bool | None = None
@@ -121,7 +120,7 @@ class InterfaceSettings(BaseModel):
 
     landingPageMode: Literal['', 'chat'] | None = None
     chatDirection: Literal['LTR', 'RTL', 'auto'] | None = None
-    terminalFileDisplay: Literal['sidebar', 'inline'] | None = None
+    machineFileDisplay: Literal['sidebar', 'inline'] | None = None
     defaultUploadContext: Literal['full', 'focused'] | None = None
     webSearch: Literal['always'] | None = None
     models: list[str] | None = None
@@ -131,6 +130,15 @@ class InterfaceSettings(BaseModel):
     title: InterfaceTitleSettings | None = None
     imageCompressionSize: InterfaceImageCompressionSize | None = None
     floatingActionButtons: list[InterfaceFloatingActionButton] | None = None
+
+    @model_validator(mode='before')
+    @classmethod
+    def _former_machine_keys(cls, data):
+        # Settings named before Terminals became Machines.
+        if isinstance(data, dict) and 'terminalFileDisplay' in data:
+            data = {**data}
+            data.setdefault('machineFileDisplay', data.pop('terminalFileDisplay'))
+        return data
 
 
 class UserSettings(BaseModel):
@@ -170,6 +178,10 @@ class User(Base):  # identity & profile
     oauth = Column(JSON, nullable=True)
     scim = Column(JSON, nullable=True)
 
+    # An archived user can't sign in, holds no seat and is hidden from user lists until restored.
+    archived_at = Column(BigInteger, nullable=True)
+    archived_by = Column(Text, nullable=True)
+
     # Timestamps (epoch seconds)
     last_active_at = Column(BigInteger)
     updated_at = Column(BigInteger)
@@ -208,6 +220,9 @@ class UserModel(BaseModel):
     oauth: dict | None = None
     scim: dict | None = None
 
+    archived_at: int | None = None
+    archived_by: str | None = None
+
     last_active_at: int  # timestamp in epoch
     updated_at: int  # timestamp in epoch
     created_at: int  # timestamp in epoch
@@ -217,7 +232,7 @@ class UserModel(BaseModel):
     )
 
     # validation schema logic
-    # --- model validators ---
+    # Model validators
     @model_validator(mode='after')
     def _ensure_profile_image(self) -> 'UserModel':
         """Assign a generated avatar when no profile image is provided."""
@@ -262,9 +277,7 @@ class ApiKeyModel(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
-####################
 # Forms
-####################
 
 
 class UpdateProfileForm(BaseModel):
@@ -274,6 +287,13 @@ class UpdateProfileForm(BaseModel):
     gender: str | None = None
     date_of_birth: datetime.date | None = None
 
+    @field_validator('date_of_birth')
+    @classmethod
+    def check_date_of_birth(cls, v: datetime.date | None) -> datetime.date | None:
+        if v is not None and v > datetime.datetime.now(datetime.timezone.utc).date():
+            raise ValueError('Birth date cannot be in the future')
+        return v
+
     @field_validator('profile_image_url')
     @classmethod
     def check_profile_image_url(cls, v: str) -> str:
@@ -282,6 +302,7 @@ class UpdateProfileForm(BaseModel):
 
 class UserGroupIdsModel(UserModel):
     group_ids: list[str] = []
+    team_ids: list[str] = []
 
 
 class UserModelResponse(UserModel):
@@ -309,11 +330,13 @@ class UserInfoResponse(UserStatus):
     name: str
     email: str
     role: str
+    profile_banner_image_url: str | None = None
     bio: str | None = None
     last_active_at: int | None = None
     timezone: str | None = None
     groups: list | None = []
     is_active: bool = False
+    archived_at: int | None = None
 
 
 class UserIdNameResponse(BaseModel):
@@ -325,6 +348,7 @@ class UserIdNameStatusResponse(UserStatus):
     id: str
     name: str
     is_active: bool | None = None
+    archived_at: int | None = None
 
 
 class UserInfoListResponse(BaseModel):
@@ -363,6 +387,11 @@ class UserUpdateForm(BaseModel):
     email: str | None = None
     profile_image_url: str | None = None
     password: str | None = None
+
+    @field_validator('email')
+    @classmethod
+    def strip_email(cls, value: str | None) -> str | None:
+        return value.strip() if value is not None else None
 
     @field_validator('profile_image_url', mode='before')
     @classmethod
@@ -410,7 +439,7 @@ class UsersTable:
             return user if result else None
 
     # database read methods
-    # --- read / lookup operations ---
+    # Read / lookup operations
     async def get_user_by_id(
         self,
         id: str,
@@ -430,7 +459,9 @@ class UsersTable:
         """Resolve a user from their API key via a JOIN on the api_key table."""
         async with get_async_db_context(db) as session:
             result = await session.execute(
-                select(User).join(ApiKey, User.id == ApiKey.user_id).where(ApiKey.key == api_key),
+                select(User)
+                .join(ApiKey, User.id == ApiKey.user_id)
+                .where(ApiKey.key == hashlib.sha256(api_key.encode()).hexdigest()),
             )
             user = result.scalars().first()
             return UserModel.model_validate(user) if user else None
@@ -448,10 +479,10 @@ class UsersTable:
             if match is None:
                 return
             return UserModel.model_validate(match)
-        # --- context manager above always returns ---
+        # Context manager above always returns
         return
 
-    # --- oauth & integrations ---
+    # OAuth & integrations
     async def get_user_by_oauth_sub(
         self,
         provider: str,
@@ -502,7 +533,7 @@ class UsersTable:
                     stmt = stmt.where(User.id == user_id)
 
                 email = filter.get('email')
-                if email:
+                if email is not None:
                     stmt = stmt.where(func.lower(User.email) == email.lower())
 
             order_by = sort.get('order_by') if sort else None
@@ -510,6 +541,8 @@ class UsersTable:
 
             if order_by == 'created_at':
                 stmt = stmt.order_by(User.created_at.asc() if direction == 'asc' else User.created_at.desc())
+
+            stmt = stmt.order_by(User.id)
 
             count_result = await session.execute(select(func.count()).select_from(stmt.subquery()))
             total = count_result.scalar()
@@ -561,8 +594,8 @@ class UsersTable:
                 if query_key:
                     stmt = stmt.filter(
                         or_(
-                            User.name.ilike(f'%{query_key}%'),
-                            User.email.ilike(f'%{query_key}%'),
+                            User.name.icontains(query_key, autoescape=True),
+                            User.email.icontains(query_key, autoescape=True),
                         )
                     )
 
@@ -591,6 +624,10 @@ class UsersTable:
                 if group_ids:
                     memberships = group_user_memberships(group_ids, True)
                     stmt = stmt.filter(User.id.in_(select(memberships.c.user_id)))
+
+                archived = filter.get('archived')
+                if archived is not None:
+                    stmt = stmt.filter(User.archived_at.isnot(None) if archived else User.archived_at.is_(None))
 
                 roles = filter.get('roles')
                 if roles:
@@ -661,6 +698,8 @@ class UsersTable:
             elif not filter:
                 stmt = stmt.order_by(User.created_at.desc())
 
+            stmt = stmt.order_by(User.id)
+
             # Count BEFORE pagination
             count_result = await session.execute(select(func.count()).select_from(stmt.subquery()))
             total = count_result.scalar()
@@ -694,10 +733,13 @@ class UsersTable:
             users = result.scalars().all()
             return [UserModel.model_validate(user) for user in users]
 
-    # count registered accounts
-    async def get_num_users(self, db: AsyncSession | None = None) -> int | None:
+    # count registered accounts: archived ones hold no seat
+    async def get_num_users(self, db: AsyncSession | None = None, *, include_archived: bool = False) -> int | None:
         async with get_async_db_context(db) as session:
-            result = await session.execute(select(func.count()).select_from(User))
+            stmt = select(func.count()).select_from(User)
+            if not include_archived:
+                stmt = stmt.where(User.archived_at.is_(None))
+            result = await session.execute(stmt)
             return result.scalar()
 
     # check user existence
@@ -720,7 +762,9 @@ class UsersTable:
             current_timestamp = int(time.time())
             today_midnight_timestamp = current_timestamp - (current_timestamp % 86400)
             result = await session.execute(
-                select(func.count()).select_from(User).where(User.last_active_at > today_midnight_timestamp)
+                select(func.count())
+                .select_from(User)
+                .where(User.archived_at.is_(None), User.last_active_at > today_midnight_timestamp)
             )
             return result.scalar()
 
@@ -846,26 +890,71 @@ class UsersTable:
             await session.commit()
             return UserModel.model_validate(user)
 
+    async def set_archived(self, id: str, archived_by: str | None, db: AsyncSession | None = None) -> UserModel | None:
+        """Archive a user (archived_by set) or restore them (None). Sign-in and session checks refuse an archived
+        user, and a new session stamp keeps their old sessions dead after a restore."""
+        async with get_async_db_context(db) as session:
+            user = await session.get(User, id)
+            if not user:
+                return None
+            if (user.archived_at is not None) == bool(archived_by):
+                return UserModel.model_validate(user)
+            if archived_by:
+                from open_webui.models.auths import Auths
+                from open_webui.models.oauth_sessions import OAuthSession
+
+                await Auths.revoke_sessions_by_user_id(id, db=session)
+                await session.execute(delete(OAuthSession).where(OAuthSession.user_id == id))
+            now = int(time.time())
+            user.archived_at = now if archived_by else None
+            user.archived_by = archived_by
+            user.updated_at = now
+            await session.commit()
+            return UserModel.model_validate(user)
+
     async def delete_user_by_id(self, id: str, db: AsyncSession | None = None) -> bool:
         from open_webui.models.chats import Chats
         from open_webui.models.groups import Groups
+        from open_webui.models.teams import Teams
 
-        # Remove User from Groups
+        # Remove User from Groups and Teams
         await Groups.remove_user_from_all_groups(id)
+        await Teams.remove_user_from_all_teams(id)
 
         # Delete User Chats
         async with get_async_db_context(db) as session:
             deleted_chats = await Chats.delete_chats_by_user_id(id, db=session)
             if not deleted_chats:
                 return False  # chats deletion failed
+            from open_webui.models.comments import cleanup_comments_for_deleted_user
+
+            await cleanup_comments_for_deleted_user(session, id)
+            from open_webui.models.notifications import delete_user_notifications
+
+            await delete_user_notifications(id, db=session)
+            from open_webui.models.chat_views import ChatViewState
+
+            await session.execute(delete(ChatViewState).where(ChatViewState.user_id == id))
+            from open_webui.models.folder_views import FolderViewState
+
+            await session.execute(delete(FolderViewState).where(FolderViewState.user_id == id))
+            from open_webui.models.pins import ResourcePin
+
+            await session.execute(delete(ResourcePin).where(ResourcePin.user_id == id))
+            from open_webui.models.access_grants import AccessGrant
+
+            await session.execute(delete(AccessGrant).filter_by(principal_type='user', principal_id=id))
+            from open_webui.models.tasks import Task
+
+            await session.execute(update(Task).where(Task.assignee_id == id).values(assignee_id=None))
             await session.execute(delete(User).where(User.id == id))
             await session.commit()
             return True
 
-    async def get_user_api_key_by_id(self, id: str, db: AsyncSession | None = None) -> str | None:
+    async def get_user_api_key_hint_by_id(self, id: str, db: AsyncSession | None = None) -> str | None:
         async with get_async_db_context(db) as session:
             api_key = (await session.execute(select(ApiKey).where(ApiKey.user_id == id))).scalars().first()
-            return api_key.key if api_key else None
+            return (api_key.data or {}).get('hint') if api_key else None
 
     async def update_user_api_key_by_id(self, id: str, api_key: str, db: AsyncSession | None = None) -> bool:
         async with get_async_db_context(db) as session:
@@ -874,7 +963,8 @@ class UsersTable:
             new_key = ApiKey(
                 id=f'key_{id}',
                 user_id=id,
-                key=api_key,
+                key=hashlib.sha256(api_key.encode()).hexdigest(),
+                data={'hint': f'{api_key[:3]}…{api_key[-4:]}'},
                 created_at=now_ts,
                 updated_at=now_ts,
             )
@@ -895,7 +985,8 @@ class UsersTable:
 
     async def get_super_admin_user(self, db: AsyncSession | None = None) -> UserModel | None:
         async with get_async_db_context(db) as session:
-            row = (await session.execute(select(User).where(User.role == 'admin').limit(1))).scalars().first()
+            stmt = select(User).where(User.role == 'admin', User.archived_at.is_(None)).limit(1)
+            row = (await session.execute(stmt)).scalars().first()
             return UserModel.model_validate(row) if row else None
 
     async def get_active_user_count(self, db: AsyncSession | None = None) -> int:
@@ -903,21 +994,25 @@ class UsersTable:
             # Consider user active if last_active_at within the last 3 minutes
             three_minutes_ago = int(time.time()) - 180
             result = await session.execute(
-                select(func.count()).select_from(User).where(User.last_active_at >= three_minutes_ago)
+                select(func.count())
+                .select_from(User)
+                .where(User.archived_at.is_(None), User.last_active_at >= three_minutes_ago)
             )
             return result.scalar()
 
     @staticmethod
     def is_active(user: UserModel) -> bool:
         """Compute active status from an already-loaded UserModel (no DB hit)."""
-        if user.last_active_at:
+        if not user.archived_at and user.last_active_at:
             three_minutes_ago = int(time.time()) - 180
             return user.last_active_at >= three_minutes_ago
         return False
 
     async def is_user_active(self, user_id: str, db: AsyncSession | None = None) -> bool:
         async with get_async_db_context(db) as session:
-            last_active_at = await session.scalar(select(User.last_active_at).where(User.id == user_id))
+            last_active_at = await session.scalar(
+                select(User.last_active_at).where(User.id == user_id, User.archived_at.is_(None))
+            )
             if last_active_at:
                 # Consider user active if last_active_at within the last 3 minutes
                 three_minutes_ago = int(time.time()) - 180

@@ -1,5 +1,17 @@
 import { WEBUI_API_BASE_URL } from '$lib/constants';
 
+export const toggleToolById = async (token: string, id: string) => {
+	const response = await fetch(`${WEBUI_API_BASE_URL}/tools/id/${encodeURIComponent(id)}/toggle`, {
+		method: 'POST',
+		headers: { Accept: 'application/json', ...(token && { authorization: `Bearer ${token}` }) }
+	});
+	if (!response.ok) {
+		const error = await response.json();
+		throw error.detail ?? error;
+	}
+	return response.json();
+};
+
 export const createNewTool = async (token: string, tool: object) => {
 	let error = null;
 
@@ -8,7 +20,7 @@ export const createNewTool = async (token: string, tool: object) => {
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
+			...(token && { authorization: `Bearer ${token}` })
 		},
 		body: JSON.stringify({
 			...tool
@@ -39,7 +51,7 @@ export const loadToolByUrl = async (token: string = '', url: string) => {
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
+			...(token && { authorization: `Bearer ${token}` })
 		},
 		body: JSON.stringify({
 			url
@@ -76,7 +88,7 @@ export const getTools = async (token: string = '', query: string | null = null) 
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
+			...(token && { authorization: `Bearer ${token}` })
 		}
 	})
 		.then(async (res) => {
@@ -101,7 +113,7 @@ export const getTools = async (token: string = '', query: string | null = null) 
 
 export const getToolSpecs = async (token: string, id: string) => {
 	const res = await fetch(`${WEBUI_API_BASE_URL}/tools/id/${encodeURIComponent(id)}/specs`, {
-		headers: { Accept: 'application/json', authorization: `Bearer ${token}` }
+		headers: { Accept: 'application/json', ...(token && { authorization: `Bearer ${token}` }) }
 	});
 	if (!res.ok) {
 		throw { status: res.status };
@@ -117,7 +129,7 @@ export const getToolList = async (token: string = '') => {
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
+			...(token && { authorization: `Bearer ${token}` })
 		}
 	})
 		.then(async (res) => {
@@ -148,7 +160,7 @@ export const exportTools = async (token: string = '') => {
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
+			...(token && { authorization: `Bearer ${token}` })
 		}
 	})
 		.then(async (res) => {
@@ -179,7 +191,7 @@ export const getToolById = async (token: string, id: string) => {
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
+			...(token && { authorization: `Bearer ${token}` })
 		}
 	})
 		.then(async (res) => {
@@ -211,7 +223,7 @@ export const updateToolById = async (token: string, id: string, tool: object) =>
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
+			...(token && { authorization: `Bearer ${token}` })
 		},
 		body: JSON.stringify({
 			...tool,
@@ -247,7 +259,7 @@ export const updateToolAccessGrants = async (token: string, id: string, accessGr
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
+			...(token && { authorization: `Bearer ${token}` })
 		},
 		body: JSON.stringify({ access_grants: accessGrants })
 	})
@@ -276,7 +288,7 @@ export const deleteToolById = async (token: string, id: string) => {
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
+			...(token && { authorization: `Bearer ${token}` })
 		}
 	})
 		.then(async (res) => {
@@ -308,7 +320,7 @@ export const getToolValvesById = async (token: string, id: string) => {
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
+			...(token && { authorization: `Bearer ${token}` })
 		}
 	})
 		.then(async (res) => {
@@ -340,7 +352,7 @@ export const getToolValvesSpecById = async (token: string, id: string) => {
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
+			...(token && { authorization: `Bearer ${token}` })
 		}
 	})
 		.then(async (res) => {
@@ -372,7 +384,7 @@ export const updateToolValvesById = async (token: string, id: string, valves: ob
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
+			...(token && { authorization: `Bearer ${token}` })
 		},
 		body: JSON.stringify({
 			...valves
@@ -407,7 +419,7 @@ export const getUserValvesById = async (token: string, id: string) => {
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
+			...(token && { authorization: `Bearer ${token}` })
 		}
 	})
 		.then(async (res) => {
@@ -439,7 +451,7 @@ export const getUserValvesSpecById = async (token: string, id: string) => {
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
+			...(token && { authorization: `Bearer ${token}` })
 		}
 	})
 		.then(async (res) => {
@@ -471,7 +483,7 @@ export const updateUserValvesById = async (token: string, id: string, valves: ob
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
+			...(token && { authorization: `Bearer ${token}` })
 		},
 		body: JSON.stringify({
 			...valves
@@ -523,7 +535,7 @@ export const getToolHistory = async (
 		`${WEBUI_API_BASE_URL}/tools/id/${encodeURIComponent(id)}/history?page=${page}`,
 		{
 			method: 'GET',
-			headers: { authorization: `Bearer ${token}` }
+			headers: { ...(token && { authorization: `Bearer ${token}` }) }
 		}
 	);
 	if (!response.ok) throw await response.json();
@@ -539,7 +551,7 @@ export const getToolHistoryEntry = async (
 		`${WEBUI_API_BASE_URL}/tools/id/${encodeURIComponent(id)}/history/${encodeURIComponent(versionId)}`,
 		{
 			method: 'GET',
-			headers: { authorization: `Bearer ${token}` }
+			headers: { ...(token && { authorization: `Bearer ${token}` }) }
 		}
 	);
 	if (!response.ok) throw await response.json();
@@ -556,7 +568,7 @@ export const getToolHistoryDiff = async (
 		`${WEBUI_API_BASE_URL}/tools/id/${encodeURIComponent(id)}/history/diff?${new URLSearchParams({ from_id: fromId, to_id: toId })}`,
 		{
 			method: 'GET',
-			headers: { authorization: `Bearer ${token}` }
+			headers: { ...(token && { authorization: `Bearer ${token}` }) }
 		}
 	);
 	if (!response.ok) throw await response.json();
@@ -568,7 +580,7 @@ export const deleteToolHistoryVersion = async (token: string, id: string, versio
 		`${WEBUI_API_BASE_URL}/tools/id/${encodeURIComponent(id)}/history/${encodeURIComponent(versionId)}`,
 		{
 			method: 'DELETE',
-			headers: { authorization: `Bearer ${token}` }
+			headers: { ...(token && { authorization: `Bearer ${token}` }) }
 		}
 	);
 	if (!response.ok) throw await response.json();
@@ -580,7 +592,10 @@ export const setProductionToolVersion = async (token: string, id: string, versio
 		`${WEBUI_API_BASE_URL}/tools/id/${encodeURIComponent(id)}/update/version`,
 		{
 			method: 'POST',
-			headers: { authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+			headers: {
+				...(token && { authorization: `Bearer ${token}` }),
+				'Content-Type': 'application/json'
+			},
 			body: JSON.stringify({ version_id: versionId })
 		}
 	);

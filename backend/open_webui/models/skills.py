@@ -3,6 +3,8 @@ import time
 from typing import Optional
 
 from fastapi import HTTPException
+from open_webui.models.notifications import emit_changes
+from open_webui.models.comments import delete_resource_comments
 from open_webui.internal.db import Base, get_async_db_context
 from open_webui.models.access_grants import AccessGrant, AccessGrantModel, AccessGrants
 from open_webui.models.groups import Groups
@@ -13,12 +15,11 @@ from open_webui.utils.skill_files import SkillFile, SkillFileOperation, apply_op
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import JSON, BigInteger, Boolean, Column, String, Text, cast, delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import defer
 
 log = logging.getLogger(__name__)
 
-####################
 # Skills DB Schema
-####################
 
 
 class Skill(Base):
@@ -48,8 +49,9 @@ class SkillModel(BaseModel):
     user_id: str
     name: str
     description: Optional[str] = None
-    content: str
-    data: dict
+    # None when listed with defer_content=True (content and files skipped for listings)
+    content: str | None = None
+    data: dict | None = None
     version_id: str | None = None
     meta: SkillMeta
     is_active: bool = True
@@ -61,9 +63,7 @@ class SkillModel(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
-####################
 # Forms
-####################
 
 
 class SkillUserModel(SkillModel):
@@ -81,6 +81,8 @@ class SkillResponse(BaseModel):
     access_grants: list[AccessGrantModel] = Field(default_factory=list)
     updated_at: int  # timestamp in epoch
     created_at: int  # timestamp in epoch
+
+    model_config = ConfigDict(from_attributes=True)
 
 
 class SkillUserResponse(SkillResponse):
@@ -139,6 +141,10 @@ def skill_snapshot(skill) -> dict:
 
 async def get_skill_snapshot(skill, version_id=None, db=None) -> dict:
     if not version_id or version_id == skill.version_id:
+        if skill.content is None or skill.data is None:
+            skill = await Skills.get_skill_by_id(skill.id, db=db)
+            if not skill:
+                raise HTTPException(404, 'Skill version not found')
         return skill_snapshot(skill)
     entry = await SkillHistories.get_history_by_id(skill.id, version_id, db=db)
     if not entry:
@@ -229,10 +235,25 @@ class SkillsTable:
         self,
         user_id: str | None = None,
         ids: list[str] | None = None,
+        defer_content: bool = False,
         db: AsyncSession | None = None,
     ) -> list[SkillUserModel]:
         async with get_async_db_context(db) as db:
-            stmt = select(Skill).order_by(Skill.updated_at.desc())
+            stmt = (
+                select(
+                    Skill.id,
+                    Skill.user_id,
+                    Skill.name,
+                    Skill.description,
+                    Skill.version_id,
+                    Skill.meta,
+                    Skill.is_active,
+                    Skill.updated_at,
+                    Skill.created_at,
+                )
+                if defer_content
+                else select(Skill)
+            ).order_by(Skill.updated_at.desc())
 
             if ids is not None:
                 stmt = stmt.filter(Skill.id.in_(ids))
@@ -251,7 +272,7 @@ class SkillsTable:
                 )
 
             result = await db.execute(stmt)
-            all_skills = result.scalars().all()
+            all_skills = result.all() if defer_content else result.scalars().all()
 
             user_ids = list(set(skill.user_id for skill in all_skills))
             skill_ids = [skill.id for skill in all_skills]
@@ -297,11 +318,11 @@ class SkillsTable:
                     if query_key:
                         stmt = stmt.filter(
                             or_(
-                                Skill.name.ilike(f'%{query_key}%'),
-                                Skill.description.ilike(f'%{query_key}%'),
-                                Skill.id.ilike(f'%{query_key}%'),
-                                User.name.ilike(f'%{query_key}%'),
-                                User.email.ilike(f'%{query_key}%'),
+                                Skill.name.icontains(query_key, autoescape=True),
+                                Skill.description.icontains(query_key, autoescape=True),
+                                Skill.id.icontains(query_key, autoescape=True),
+                                User.name.icontains(query_key, autoescape=True),
+                                User.email.icontains(query_key, autoescape=True),
                                 *(
                                     cast(Skill.meta, String).icontains(variant, autoescape=True)
                                     for variant in json_text_variants(query_key)
@@ -315,6 +336,9 @@ class SkillsTable:
                     elif view_option == 'shared':
                         stmt = stmt.filter(Skill.user_id != user_id)
 
+                    if filter.get('owner_ids'):
+                        stmt = stmt.filter(Skill.user_id.in_(filter['owner_ids']))
+
                     # Apply access grant filtering
                     stmt = AccessGrants.has_permission_filter(
                         db=db,
@@ -322,7 +346,7 @@ class SkillsTable:
                         DocumentModel=Skill,
                         filter=filter,
                         resource_type='skill',
-                        permission='read',
+                        permission=filter.get('permission', 'read'),
                     )
 
                 order_by = filter.get('order_by')
@@ -346,6 +370,8 @@ class SkillsTable:
                 else:
                     stmt = stmt.order_by(Skill.updated_at.desc())
 
+                stmt = stmt.order_by(Skill.id)
+
                 # Count BEFORE pagination
                 count_result = await db.execute(select(func.count()).select_from(stmt.subquery()))
                 total = count_result.scalar()
@@ -355,6 +381,7 @@ class SkillsTable:
                 if limit:
                     stmt = stmt.limit(limit)
 
+                stmt = stmt.options(defer(Skill.content), defer(Skill.data))
                 result = await db.execute(stmt)
                 items = result.all()
 
@@ -365,13 +392,8 @@ class SkillsTable:
                 for skill, user in items:
                     skills.append(
                         SkillUserResponse(
-                            **(
-                                await self._to_skill_model(
-                                    skill,
-                                    access_grants=grants_map.get(skill.id, []),
-                                    db=db,
-                                )
-                            ).model_dump(),
+                            **SkillResponse.model_validate(skill).model_dump(exclude={'access_grants'}),
+                            access_grants=grants_map.get(skill.id, []),
                             user=(UserResponse(**UserModel.model_validate(user).model_dump()) if user else None),
                         )
                     )
@@ -499,14 +521,34 @@ class SkillsTable:
     async def delete_skill_by_id(self, id: str, db: Optional[AsyncSession] = None) -> bool:
         try:
             async with get_async_db_context(db) as db:
+                recipients = await delete_resource_comments('skill', [id], db=db)
                 await db.execute(delete(AccessGrant).filter_by(resource_type='skill', resource_id=id))
                 await db.execute(delete(SkillHistory).filter_by(skill_id=id))
                 await db.execute(delete(Skill).filter_by(id=id))
                 await db.commit()
+                await emit_changes(recipients)
 
                 return True
         except Exception:
             return False
+
+    async def get_owners(self, filter: dict, db: AsyncSession | None = None) -> list[dict]:
+        """Who owns the skills the workspace list shows, for its owner filter."""
+        async with get_async_db_context(db) as db:
+            ids = AccessGrants.has_permission_filter(
+                db=db,
+                query=select(Skill.id),
+                DocumentModel=Skill,
+                filter=filter,
+                resource_type='skill',
+                permission='read',
+            )
+            result = await db.execute(
+                select(User.id, User.name)
+                .where(User.id.in_(select(Skill.user_id).where(Skill.id.in_(ids))))
+                .order_by(func.lower(User.name))
+            )
+            return [dict(row) for row in result.mappings()]
 
 
 Skills = SkillsTable()

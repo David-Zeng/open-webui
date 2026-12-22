@@ -1,4 +1,4 @@
-import difflib
+import asyncio
 import json
 import logging
 import mimetypes
@@ -30,6 +30,7 @@ from open_webui.models.skills import (
 )
 from open_webui.utils.access_control import filter_allowed_access_grants, has_permission, validate_access_grants
 from open_webui.utils.auth import get_admin_user, get_verified_user
+from open_webui.utils.misc import unified_text_diff
 from open_webui.utils.skill_files import (
     MAX_IMPORT_BYTES,
     file_bytes,
@@ -48,9 +49,7 @@ PAGE_ITEM_COUNT = 30
 router = APIRouter()
 
 
-############################
-# GetSkills
-############################
+# Get Skills
 
 
 @router.get('/', response_model=list[SkillUserResponse])
@@ -61,9 +60,9 @@ async def get_skills(
     db: AsyncSession = Depends(get_async_session),
 ):
     if user.role == 'admin' and BYPASS_ADMIN_ACCESS_CONTROL:
-        skills = await Skills.get_skills(db=db)
+        skills = await Skills.get_skills(defer_content=True, db=db)
     else:
-        skills = await Skills.get_skills(db=db, user_id=user.id)
+        skills = await Skills.get_skills(user_id=user.id, defer_content=True, db=db)
 
     if query:
         q = query.casefold()
@@ -72,21 +71,39 @@ async def get_skills(
     return skills
 
 
-############################
-# GetSkillList
-############################
+# Get Skill List
+
+
+@router.get('/owners', response_model=list[dict])
+async def get_skill_owners(user=Depends(get_verified_user), db: AsyncSession = Depends(get_async_session)):
+    """Who owns the skills the workspace list shows, you first, for its owner filter."""
+    filter = {}
+    if not user.role == 'admin' or not BYPASS_ADMIN_ACCESS_CONTROL:
+        groups = await Groups.get_groups_by_member_id(user.id, db=db, include_inherited=True)
+        if groups:
+            filter['group_ids'] = [group.id for group in groups]
+
+        filter['user_id'] = user.id
+
+    owners = await Skills.get_owners(filter, db=db)
+    return sorted(owners, key=lambda owner: owner['id'] != user.id)
 
 
 @router.get('/list', response_model=SkillAccessListResponse)
 async def get_skill_list(
     query: Optional[str] = None,
     view_option: Optional[str] = None,
+    owner_ids: list[str] = Query(default=[]),
+    permission: Optional[str] = None,
     order_by: Optional[str] = None,
     direction: Optional[str] = None,
     page: Optional[int] = 1,
     user=Depends(get_verified_user),
     db: AsyncSession = Depends(get_async_session),
 ):
+    if len(owner_ids) > 50:
+        raise HTTPException(status_code=422, detail='Too many filters')
+
     limit = PAGE_ITEM_COUNT
 
     page = max(1, page)
@@ -97,6 +114,10 @@ async def get_skill_list(
         filter['query'] = query
     if view_option:
         filter['view_option'] = view_option
+    if owner_ids:
+        filter['owner_ids'] = owner_ids
+    if permission in ('write', 'read_only'):
+        filter['permission'] = permission
     if order_by:
         filter['order_by'] = order_by
     if direction:
@@ -134,9 +155,7 @@ async def get_skill_list(
     )
 
 
-############################
-# ExportSkills
-############################
+# Export Skills
 
 
 async def authorized_skill(id, user, permission='read', db=None):
@@ -200,7 +219,7 @@ async def export_skills(
         if format in ('zip', 'skill'):
             filename = f'{skills[0].id}.skill' if format == 'skill' else 'skills.zip'
             return Response(
-                zip_export(packages),
+                await asyncio.to_thread(zip_export, packages),
                 media_type='application/zip',
                 headers={'Content-Disposition': f'attachment; filename="{filename}"'},
             )
@@ -211,9 +230,7 @@ async def export_skills(
         raise HTTPException(400, str(error))
 
 
-############################
-# CreateNewSkill
-############################
+# Create New Skill
 
 
 @router.post('/create', response_model=Optional[SkillResponse])
@@ -290,9 +307,7 @@ async def create_new_skill(
         )
 
 
-############################
-# GetSkillById
-############################
+# Get Skill By Id
 
 
 @router.get('/id/{id}', response_model=Optional[SkillDetailResponse])
@@ -337,9 +352,7 @@ async def get_skill_by_id(id: str, user=Depends(get_verified_user), db: AsyncSes
         )
 
 
-############################
-# UpdateSkillById
-############################
+# Update Skill By Id
 
 
 @router.post('/id/{id}/update', response_model=Optional[SkillModel])
@@ -403,9 +416,7 @@ async def update_skill_by_id(
         )
 
 
-############################
-# UpdateSkillAccessById
-############################
+# Update Skill Access By Id
 
 
 class SkillAccessGrantsForm(BaseModel):
@@ -464,9 +475,7 @@ async def update_skill_access_by_id(
     return skill
 
 
-############################
-# ToggleSkillById
-############################
+# Toggle Skill By Id
 
 
 @router.post('/id/{id}/toggle', response_model=Optional[SkillModel])
@@ -517,9 +526,7 @@ async def toggle_skill_by_id(
         )
 
 
-############################
-# DeleteSkillById
-############################
+# Delete Skill By Id
 
 
 @router.delete('/id/{id}/delete', response_model=bool)
@@ -653,15 +660,7 @@ async def diff_skill_file(
     if any(f and f.get('encoding') for f in files):
         return {'binary': True}
     before, after = ((file or {}).get('content', '') for file in files)
-    diff = '\n'.join(
-        difflib.unified_diff(
-            before.splitlines(),
-            after.splitlines(),
-            fromfile=f'{from_id[:7]}/{path}',
-            tofile=f'{to_id[:7]}/{path}',
-            lineterm='',
-        )
-    )
+    diff = '\n'.join(unified_text_diff(before, after, f'{from_id[:7]}/{path}', f'{to_id[:7]}/{path}'))
     return {
         'binary': False,
         'diff': diff,
@@ -758,7 +757,7 @@ async def read_import(files: list[UploadFile]):
 
                 folder_files.append(encode_file(validate_path(file.filename), data))
             else:
-                packages.extend(parse_import(data, file.filename or ''))
+                packages.extend(await asyncio.to_thread(parse_import, data, file.filename or ''))
         if folder_files:
             roots = sorted(f['path'][: -len('SKILL.md')] for f in folder_files if f['path'].endswith('/SKILL.md'))
             roots = [root for root in roots if not any(root != parent and root.startswith(parent) for parent in roots)]
@@ -770,7 +769,7 @@ async def read_import(files: list[UploadFile]):
                 package = {
                     'files': [{**f, 'path': f['path'][len(root) :]} for f in folder_files if f['path'].startswith(root)]
                 }
-                packages.extend(parse_import(json.dumps(package).encode(), 'skill.json'))
+                packages.extend(await asyncio.to_thread(parse_import, json.dumps(package).encode(), 'skill.json'))
         if sum(len(file_bytes(f)) for p in packages for f in p['files']) > MAX_IMPORT_BYTES:
             raise ValueError('Import exceeds 200 MiB decoded')
         return packages

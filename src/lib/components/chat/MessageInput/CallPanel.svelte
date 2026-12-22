@@ -1,6 +1,7 @@
 <script lang="ts">
-	import { getContext, onMount } from 'svelte';
-	import { config, showCallOverlay, showControls } from '$lib/stores';
+	import { getAccessToken } from '$lib/stores/session';
+	import { createEventDispatcher, getContext, onMount } from 'svelte';
+	import { config, voiceCall } from '$lib/stores';
 	import type { RealtimeCall } from '$lib/utils/realtime';
 	import CallOverlay from './CallOverlay.svelte';
 	import BridgeCallOverlay from './CallOverlay/BridgeCallOverlay.svelte';
@@ -14,12 +15,14 @@
 	export let stopResponse: Function;
 	export let modelId: string;
 	export let chatId: string;
+	export let chatStreaming = false;
 	export let eventTarget: EventTarget;
 	let started = false;
+	const dispatch = createEventDispatcher();
 
 	const close = () => {
-		showCallOverlay.set(false);
-		showControls.set(false);
+		voiceCall.set(false);
+		dispatch('close');
 	};
 
 	onMount(() => {
@@ -28,7 +31,7 @@
 				? 'bridge'
 				: 'current';
 		if (callMode === 'bridge') {
-			void bridge.connect(localStorage.token);
+			void bridge.connect(getAccessToken());
 		} else if ($config?.audio?.stt?.engine === 'web') {
 			toast.error($i18n.t('Call feature is not supported when using Web STT engine'));
 			close();
@@ -57,6 +60,7 @@
 			{stopResponse}
 			{modelId}
 			{chatId}
+			{chatStreaming}
 			{eventTarget}
 			on:close
 		/>

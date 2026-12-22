@@ -3,11 +3,19 @@ import os
 
 import numpy as np
 import torch
-from colbert.infra import ColBERTConfig
-from colbert.modeling import base_colbert, hf_colbert
-from colbert.modeling.checkpoint import Checkpoint
 from open_webui.retrieval.models.base_reranker import BaseReranker
 from transformers import PretrainedConfig
+
+try:
+    from colbert.infra import ColBERTConfig
+    from colbert.modeling import base_colbert, hf_colbert
+    from colbert.modeling.checkpoint import Checkpoint
+except ModuleNotFoundError as e:
+    if (e.name or '').split('.')[0] != 'colbert':
+        raise
+    raise ImportError(
+        'colbert-ai is required for ColBERT reranking. Install it with: pip install colbert-ai==0.2.22'
+    ) from e
 
 log = logging.getLogger(__name__)
 
@@ -34,10 +42,7 @@ class ColBERT(BaseReranker):
 
         DOCKER = kwargs.get('env') == 'docker'
         if DOCKER:
-            # This is a workaround for the issue with the docker container
-            # where the torch extension is not loaded properly
-            # and the following error is thrown:
-            # /root/.cache/torch_extensions/py312_cpu/segmented_maxsim_cpp/segmented_maxsim_cpp.so: cannot open shared object file: No such file or directory
+            # Remove the stale build lock so Docker can load the segmented_maxsim_cpp extension.
 
             lock_file = '/root/.cache/torch_extensions/py312_cpu/segmented_maxsim_cpp/lock'
             if os.path.exists(lock_file):

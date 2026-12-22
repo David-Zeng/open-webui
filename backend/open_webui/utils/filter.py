@@ -207,8 +207,8 @@ async def process_filter_function(
     return form_data, valves_by_id, skip_files
 
 
-# Grant these filters the discernment to pass what serves
-# and refuse what harms, for every soul in the house.
+# Let these filters pass what helps and catch what harms,
+# and spare us the bug report that explains the difference.
 async def process_filter_functions(
     request,
     filter_context,
@@ -217,6 +217,10 @@ async def process_filter_functions(
     form_data,
     extra_params,
 ):
+    # The router's selection event belongs to the UI, outside the provider's token stream.
+    if filter_type == 'stream' and isinstance(form_data, dict) and 'selected_model_id' in form_data:
+        return form_data, {}
+
     if not ENABLE_FUNCTIONS:
         return form_data, {}
 

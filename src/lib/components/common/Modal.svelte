@@ -1,25 +1,29 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
+	import { get } from 'svelte/store';
 	import { fade } from 'svelte/transition';
 
 	import { flyAndScale } from '$lib/utils/transitions';
 	import * as FocusTrap from 'focus-trap';
-	import { settings } from '$lib/stores';
+	import { mobile, settings } from '$lib/stores';
 	import { matchKeybinding, Shortcut } from '$lib/shortcuts';
 	export let show = true;
 	export let size = 'md';
 	export let containerClassName = 'p-3';
-	export let className = 'bg-white dark:bg-gray-900 rounded-4xl';
+	export let className = 'bg-base-0 dark:bg-base-900 rounded-3xl';
 	export let onRequestClose: (() => void) | null = null;
 	export let ariaLabel: string | undefined = undefined;
+	export let autofocus = false;
 	const requestClose = () => (onRequestClose ? onRequestClose() : (show = false));
 
+	let backdropClick = false;
 	let modalElement: HTMLDivElement | null = null;
 	let previousOverflow: string | null = null;
 	// Create focus trap to trap user tabs inside modal
 	// https://www.w3.org/WAI/WCAG21/Understanding/focus-order.html
 	// https://www.w3.org/WAI/WCAG21/Understanding/keyboard.html
 	let focusTrap: FocusTrap.FocusTrap | null = null;
+	let returnFocusTarget: HTMLElement | null = null;
 
 	const sizeToWidth = (size: string) => {
 		if (size === 'full') {
@@ -45,18 +49,33 @@
 	};
 
 	const handleKeyDown = (event: KeyboardEvent) => {
+		if (event.isComposing || event.keyCode === 229) return;
 		if (
 			(event.key === 'Escape' ||
 				($settings?.keyboardShortcuts !== false &&
 					matchKeybinding(event) === Shortcut.CLOSE_MODAL)) &&
 			!(
-				event.target instanceof Element && event.target.closest('[role="menu"], [role="listbox"]')
+				event.target instanceof Element &&
+				event.target.closest('[role="menu"], [role="listbox"], [data-dropdown]')
 			) &&
 			isTopModal()
 		) {
 			requestClose();
 		}
 	};
+
+	const handleFocusOutside = (event: FocusEvent) => {
+		if (
+			event.target instanceof HTMLElement &&
+			!modalElement?.contains(event.target) &&
+			!event.target.closest('[role="menu"], [role="listbox"], [data-dropdown]')
+		) {
+			returnFocusTarget = event.target;
+		}
+	};
+
+	const getReturnFocus = (previous: HTMLElement | SVGElement) =>
+		previous.isConnected ? previous : (returnFocusTarget ?? previous);
 
 	const isTopModal = () => {
 		const modals = document.getElementsByClassName('modal');
@@ -74,6 +93,7 @@
 			window.removeEventListener('focusin', handleOutsideInteraction, true);
 		}
 		if (handleModalFocusIn) modalElement?.removeEventListener('focusin', handleModalFocusIn);
+		window.removeEventListener('focusin', handleFocusOutside, true);
 		window.removeEventListener('keydown', handleKeyDown);
 		if (previousOverflow !== null) {
 			document.body.style.overflow = previousOverflow;
@@ -83,8 +103,14 @@
 
 	$: if (show && modalElement) {
 		document.body.appendChild(modalElement);
+		returnFocusTarget = null;
+		const isMobile = get(mobile);
 		focusTrap = FocusTrap.createFocusTrap(modalElement, {
 			escapeDeactivates: false,
+			returnFocusOnDeactivate: !isMobile,
+			initialFocus: isMobile && !autofocus ? modalElement : undefined,
+			delayInitialFocus: !(isMobile && autofocus),
+			setReturnFocus: getReturnFocus,
 			allowOutsideClick: (e) => {
 				return (
 					e.target instanceof Element &&
@@ -103,9 +129,20 @@
 				e.target instanceof Node &&
 				!modalElement.contains(e.target) &&
 				(e.type === 'pointerdown' ||
-					(e.target instanceof Element && e.target.closest('[role="menu"], [role="listbox"]')))
+					(e.target instanceof Element &&
+						e.target.closest(
+							'[role="menu"], [role="listbox"], [role="combobox"], [data-dropdown]'
+						)))
 			) {
 				focusTrap.pause();
+			} else if (
+				focusTrap &&
+				modalElement &&
+				e.target instanceof Element &&
+				modalElement.compareDocumentPosition(e.target) & Node.DOCUMENT_POSITION_PRECEDING &&
+				!e.target.closest('[data-sonner-toast]')
+			) {
+				focusTrap.unpause();
 			}
 		};
 		handleModalFocusIn = () => {
@@ -116,6 +153,7 @@
 		document.addEventListener('pointerdown', handleOutsideInteraction, true);
 		window.addEventListener('focusin', handleOutsideInteraction, true);
 		modalElement.addEventListener('focusin', handleModalFocusIn);
+		window.addEventListener('focusin', handleFocusOutside, true);
 
 		window.addEventListener('keydown', handleKeyDown);
 		previousOverflow = document.body.style.overflow;
@@ -144,16 +182,26 @@
 		aria-label={ariaLabel}
 		role="dialog"
 		tabindex="-1"
-		class="modal fixed top-0 right-0 left-0 bottom-0 bg-black/45 dark:bg-black/60 w-full h-screen max-h-[100dvh] {containerClassName}  flex justify-center z-9999 overflow-y-auto overscroll-contain"
+		class="modal fixed top-0 end-0 start-0 bottom-0 bg-base-1000/45 dark:bg-base-1000/60 w-full h-screen max-h-[100dvh] {containerClassName}  flex justify-center z-9999 overflow-y-auto overscroll-contain"
 		style="scrollbar-gutter: stable;"
-		in:fade={{ duration: 10 }}
-		on:mousedown={requestClose}
+		in:fade|global={{ duration: 10 }}
+		on:mousedown|capture={(e) => {
+			backdropClick = e.button === 0 && e.target === e.currentTarget;
+		}}
+		on:mouseup|capture={(e) => {
+			backdropClick =
+				backdropClick && document.elementFromPoint(e.clientX, e.clientY) === e.currentTarget;
+		}}
+		on:click|self={() => {
+			if (backdropClick) requestClose();
+			backdropClick = false;
+		}}
 	>
 		<div
 			class="m-auto max-w-full {sizeToWidth(size)} {size !== 'full'
 				? 'mx-2'
-				: ''} shadow-3xl min-h-fit scrollbar-hidden {className} border border-white dark:border-gray-850"
-			in:flyAndScale
+				: ''} shadow-3xl min-h-fit scrollbar-hidden {className} border border-base-0 dark:border-base-850"
+			in:flyAndScale|global
 			on:mousedown={(e) => {
 				e.stopPropagation();
 			}}

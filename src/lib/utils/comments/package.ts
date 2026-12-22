@@ -1,4 +1,4 @@
-import JSZip from 'jszip';
+import type JSZip from 'jszip';
 
 export const elements = (node: Document | Element, name: string): Element[] =>
 	Array.from(node.getElementsByTagNameNS('*', name));
@@ -39,6 +39,7 @@ export class OfficePackage {
 	private cache = new Map<string, Promise<Document | null>>();
 	constructor(readonly zip: JSZip) {}
 	static async open(data: ArrayBuffer) {
+		const { default: JSZip } = await import('jszip');
 		return new OfficePackage(await JSZip.loadAsync(data));
 	}
 	async xml(path: string): Promise<Document | null> {
@@ -114,7 +115,11 @@ export async function presentationSlides(pkg: OfficePackage) {
 	const doc = await pkg.xml(main);
 	if (!doc) throw new Error('Could not read presentation');
 	const rels = await pkg.relationships(main);
-	return elements(doc, 'sldId').map((slide) => {
+	// Decks with sections list every slide again in a PowerPoint 2010 extension.
+	const slides = elements(doc, 'sldId').filter(
+		(slide) => slide.namespaceURI === doc.documentElement.namespaceURI
+	);
+	return slides.map((slide) => {
 		const id = Array.from(slide.attributes).find(
 			(a) => a.localName === 'id' && a.namespaceURI
 		)?.value;

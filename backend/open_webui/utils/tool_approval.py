@@ -3,8 +3,8 @@ from uuid import uuid4
 
 from fastapi import HTTPException, status
 from pydantic import BaseModel
-from sqlalchemy.ext.asyncio import AsyncSession
 
+from open_webui.utils.machines import machine_id_of
 from open_webui.constants import ERROR_MESSAGES
 from open_webui.models.chats import Chats
 from open_webui.models.config import Config
@@ -69,9 +69,8 @@ async def resolve_tool_call_output(
     message_id: str,
     form_data: ResolveToolCallForm,
     user,
-    db: AsyncSession | None = None,
 ) -> dict:
-    chat = await Chats.get_accessible_chat_by_id(chat_id, user, db=db, permission='write')
+    chat = await Chats.get_accessible_chat_by_id(chat_id, user, permission='write')
     if not chat:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -101,6 +100,30 @@ async def resolve_tool_call_output(
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail='Tool call not found.')
         function_call.setdefault('call_id', form_data.call_id)
         tool_name = function_call.get('name')
+
+        # Machine agent requests carry the provider's event; older saved messages call it 'native'.
+        if function_call.get('provider_data') is not None or function_call.get('native') is not None:
+            from open_webui.utils.auth import decode_token
+
+            token = (message.get('meta') or {}).get('agent')
+            binding = decode_token(token) if isinstance(token, str) else None
+            if (
+                not binding
+                or binding.get('typ') != 'agent_session'
+                or binding.get('user') != user.id
+                or binding.get('chat') != chat_id
+            ):
+                raise HTTPException(403, 'Invalid agent conversation')
+            if message.get('done') or function_call.get('status') != 'pending' or function_call.get('agent_resolution'):
+                raise HTTPException(409, 'Agent request is no longer pending')
+            if (form_data.action == 'answer') != (tool_name == 'ask_user') and form_data.action != 'reject':
+                raise HTTPException(400, 'Invalid response for this agent request')
+            if form_data.action == 'answer' and not isinstance(form_data.answers, dict):
+                raise HTTPException(400, 'Answers must be keyed by question')
+            function_call['agent_resolution'] = form_data.model_dump()
+            function_call['status'] = 'queued'
+            # The running agent client consumes this persisted response. Do not start a model/tool loop.
+            return {'chat': chat, 'output': output, 'resume': None}
 
         if (
             any(
@@ -170,6 +193,11 @@ async def resolve_tool_call_output(
                 resume = 'model'
             else:
                 pending[0]['status'] = 'pending'
+                mode = ((chat.chat or {}).get('params') or {}).get('tool_approval_mode') or (
+                    (message.get('meta') or {}).get('params') or {}
+                ).get('tool_approval_mode')
+                if mode == 'auto':
+                    resume = 'tools'
 
     event_emitter = await get_event_emitter(
         {
@@ -209,7 +237,7 @@ async def build_tool_approval_resume_payload(chat_id: str, message_id: str, chat
         **(message_meta.get('params') if isinstance(message_meta.get('params'), dict) else {}),
     }
     current_approval_mode = chat_params.get('tool_approval_mode')
-    if current_approval_mode in {'ask', 'full'}:
+    if current_approval_mode in {'ask', 'full', 'auto'}:
         params['tool_approval_mode'] = current_approval_mode
     if 'tool_approval_mode' not in params:
         params['tool_approval_mode'] = 'ask'
@@ -240,8 +268,7 @@ async def build_tool_approval_resume_payload(chat_id: str, message_id: str, chat
         'filter_ids': message_meta.get('filter_ids') or None,
         'tool_ids': message_meta.get('tool_ids') or None,
         'skill_ids': message_meta.get('skill_ids') or None,
-        'terminal_id': message_meta.get('terminal_id') or None,
-        'tool_servers': message_meta.get('tool_servers') or None,
+        'machine_id': machine_id_of(message_meta),
         'features': message_meta.get('features') or {},
         'variables': message_meta.get('variables') or {},
         'chat_variables': chat.variables if (assistant_message.get('user_id') or chat.user_id) == chat.user_id else {},

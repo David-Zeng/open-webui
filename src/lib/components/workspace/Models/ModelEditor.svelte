@@ -1,16 +1,37 @@
 <script lang="ts">
+	import { getAccessToken } from '$lib/stores/session';
+	import { getPageContext, onTabLeave } from '$lib/utils/page';
+	const { goto } = getPageContext();
+
+	import CommentsDropdown from '$lib/components/comments/CommentsDropdown.svelte';
+	import type { CommentsRequest } from '$lib/components/comments/CommentsPanel.svelte';
+	let comments: CommentsRequest | null = null;
 	import ModelSettingsLabel from './ModelSettingsLabel.svelte';
 	import { toast } from 'svelte-sonner';
 	import { v4 as uuidv4 } from 'uuid';
-	import { beforeNavigate, goto } from '$app/navigation';
+	import { beforeNavigate } from '$app/navigation';
 	import { getModels } from '$lib/apis';
 	import ModelHistory from './ModelHistory.svelte';
 	import ConfirmDialog from '$lib/components/common/ConfirmDialog.svelte';
 	import DiffEditorModal from '$lib/components/common/DiffEditorModal.svelte';
 
 	import { onMount, onDestroy, getContext, tick } from 'svelte';
-	import { config, models, tools, functions, user, settings } from '$lib/stores';
+	import {
+		baseModels,
+		config,
+		models,
+		tools,
+		functions,
+		user,
+		settings,
+		visibleControls,
+		imageModels,
+		videoModels
+	} from '$lib/stores';
 	import { WEBUI_BASE_URL, DEFAULT_CAPABILITIES } from '$lib/constants';
+	import { getImageModels } from '$lib/apis/images';
+	import { getVideoModels } from '$lib/apis/videos';
+	import { getMachines, type MachineServer } from '$lib/apis/machines';
 
 	import { getTools } from '$lib/apis/tools';
 	import { getSkills } from '$lib/apis/skills';
@@ -33,6 +54,7 @@
 	import Tags from '$lib/components/common/Tags.svelte';
 	import Knowledge from '$lib/components/workspace/Models/Knowledge.svelte';
 	import ToolsSelector from '$lib/components/workspace/Models/ToolsSelector.svelte';
+	import TypeaheadSelector from './TypeaheadSelector.svelte';
 	import SkillsSelector from '$lib/components/workspace/Models/SkillsSelector.svelte';
 	import FiltersSelector from '$lib/components/workspace/Models/FiltersSelector.svelte';
 	import ActionsSelector from '$lib/components/workspace/Models/ActionsSelector.svelte';
@@ -43,10 +65,13 @@
 	import ChevronLeft from '$lib/components/icons/ChevronLeft.svelte';
 	import ChevronRight from '$lib/components/icons/ChevronRight.svelte';
 	import ModelSettingsSection from './ModelSettingsSection.svelte';
+	import ProviderDetails from './ProviderDetails.svelte';
 	import LanguageModeSelect from '$lib/components/common/LanguageModeSelect.svelte';
 	import LocalizedPromptSuggestions from './LocalizedPromptSuggestions.svelte';
 	import PromptSuggestions from './PromptSuggestions.svelte';
-	import TerminalSelector from './TerminalSelector.svelte';
+	import MachineSelector from './MachineSelector.svelte';
+	import ImageModelSelector from './ImageModelSelector.svelte';
+	import VideoModelSelector from './VideoModelSelector.svelte';
 	import TTSVoiceInput from './TTSVoiceInput.svelte';
 	import VoiceAvatarSettings from './VoiceAvatarSettings.svelte';
 	import Photo from '$lib/components/icons/Photo.svelte';
@@ -63,6 +88,7 @@
 		pruneEmptyLocaleEntries,
 		resolveLocalizedPromptSuggestions
 	} from '$lib/utils/localizedContent';
+	import { isMachine, metaMachineIdOf } from '$lib/utils/machines';
 
 	const i18n: any = getContext('i18n');
 	const formId = `model-editor-${uuidv4()}`;
@@ -73,6 +99,7 @@
 	export let onBack: null | Function = null;
 
 	export let model: any = null;
+	export let providerModel: unknown = null;
 	export let edit = false;
 	export let admin = false;
 
@@ -87,6 +114,7 @@
 	let commitMessage = '';
 	let savedDraft = '';
 	let defaultMeta: Record<string, any> = {};
+	let defaultFunctionCalling: string | null = null;
 	let allowNavigation = false;
 	let showDiscard = false;
 	let afterDiscard: (() => void) | null = null;
@@ -102,6 +130,14 @@
 		afterDiscard = action;
 		showDiscard = true;
 	};
+	let cancelDiscard: (() => void) | null = null;
+	onTabLeave(() => {
+		if (readOnly || !dirty || allowNavigation) return true;
+		return new Promise<boolean>((resolve) => {
+			cancelDiscard = () => resolve(false);
+			discardThen(() => resolve(true));
+		});
+	});
 	beforeNavigate(({ cancel, to, willUnload }) => {
 		if (readOnly || !dirty || allowNavigation) return;
 		cancel();
@@ -197,6 +233,7 @@
 			background_image_url: null as string | null,
 			voice: undefined as { voice?: string } | undefined,
 			voice_avatar: null as VoiceAvatarConfig | null,
+			subagents: undefined as { model_ids: string[] } | undefined,
 			description: '',
 			i18n: {} as Record<string, Record<string, any>>,
 			suggestion_prompts: null,
@@ -210,6 +247,10 @@
 	let params: Record<string, any> = {
 		system: ''
 	};
+	$: reportedModel =
+		providerModel ??
+		$baseModels.find((entry) => entry.id === (info.base_model_id || id)) ??
+		(info.base_model_id ? null : model);
 
 	$: modifiedParamCount = Object.entries(params).reduce((count, [key, value]) => {
 		if (key === 'system' || key === 'model_controls') return count;
@@ -221,6 +262,7 @@
 
 	let knowledge = [];
 	let toolIds = [];
+	let subagents = { model_ids: [] as string[] };
 	let skillIds = [];
 	let skillsList = [];
 
@@ -229,13 +271,39 @@
 
 	let capabilities = { ...DEFAULT_CAPABILITIES };
 	let defaultFeatureIds = [];
-	let builtinTools = {};
+	let builtinTools: Record<string, boolean> = {};
 
 	let actionIds = [];
 	let accessGrants: any[] = [];
-	let terminalId = '';
-	$: hasTerminal =
-		$config?.features?.enable_terminal_servers || $config?.features?.enable_direct_integrations;
+	let machineId = '';
+	let imageModelId = '';
+	let videoModelId = '';
+	$: hasMachine = $config?.features?.enable_machines || $config?.features?.tether;
+	let machines: MachineServer[] = [];
+
+	$: showMachine = capabilities.terminal && hasMachine;
+	$: machineSummary = machineId
+		? (machines.find((t) => t.id === machineId)?.name ?? machineId)
+		: $i18n.t('None');
+
+	const mediaModelName = (list: any[] | null, id: string) => {
+		if (!id) return $i18n.t('Default');
+		return (list ?? []).find((m) => m.id === id)?.name ?? $i18n.t('Unavailable');
+	};
+	$: showImageModel =
+		capabilities.image_generation &&
+		$config?.features?.enable_image_generation &&
+		(($imageModels ?? []).length > 1 || !!imageModelId);
+	$: showVideoModel =
+		capabilities.video_generation &&
+		$config?.features?.enable_video_generation &&
+		(($videoModels ?? []).length > 1 || !!videoModelId);
+	$: mediaSummary = [
+		showImageModel ? mediaModelName($imageModels, imageModelId) : null,
+		showVideoModel ? mediaModelName($videoModels, videoModelId) : null
+	]
+		.filter(Boolean)
+		.join(' · ');
 	let tts = { voice: '' };
 	let voice = { voice: '' };
 	export let suggestionTags: { name: string }[] = [];
@@ -340,12 +408,13 @@
 		return models
 			.filter(
 				(baseModel) =>
+					!isMachine(baseModel.owned_by) &&
 					(!currentModelId ||
 						baseModel.id !== currentModelId ||
 						(edit && baseModel.id === info.base_model_id)) &&
 					(!baseModel?.preset || (edit && baseModel.id === info.base_model_id)) &&
-					baseModel?.owned_by !== 'arena' &&
-					!(baseModel?.direct ?? false) &&
+					baseModel?.owned_by !== 'router' &&
+					!(baseModel?.owner_id ?? false) &&
 					(includeHidden ||
 						!(baseModel?.info?.meta?.hidden ?? false) ||
 						baseModel.id === info.base_model_id)
@@ -358,14 +427,14 @@
 	};
 
 	const loadSuggestionTags = async () => {
-		const res: string[] = await (preset ? getModelTags : getBaseModelTags)(
-			localStorage.token
-		).catch(() => []);
+		const res: string[] = await (preset ? getModelTags : getBaseModelTags)(getAccessToken()).catch(
+			() => []
+		);
 		suggestionTags = res.map((tag) => ({ name: tag }));
 	};
 
 	const loadVoices = async () => {
-		const res = await getVoices(localStorage.token).catch(() => null);
+		const res = await getVoices(getAccessToken()).catch(() => null);
 		voices = res?.voices ?? [];
 	};
 
@@ -402,6 +471,11 @@
 		if (edit) delete modelInfo.access_grants;
 		else modelInfo.access_grants = accessGrants;
 		modelInfo.meta.capabilities = capabilities;
+		if (subagents.model_ids.length > 0) {
+			modelInfo.meta.subagents = { model_ids: subagents.model_ids };
+		} else {
+			delete modelInfo.meta.subagents;
+		}
 
 		if (enableDescription) {
 			modelInfo.meta.description =
@@ -418,7 +492,7 @@
 			}
 		}
 
-		if (toolIds.length > 0) {
+		if (toolIds.length > 0 || defaultMeta.toolIds?.length > 0) {
 			modelInfo.meta.toolIds = toolIds;
 		} else {
 			if (modelInfo.meta.toolIds) {
@@ -482,12 +556,25 @@
 			delete modelInfo.meta.i18n;
 		}
 
-		if (terminalId) {
-			modelInfo.meta.terminalId = terminalId;
+		delete (modelInfo.meta as Record<string, unknown>).terminalId; // former name of machineId
+		if (machineId || metaMachineIdOf(defaultMeta)) {
+			modelInfo.meta.machineId = machineId;
 		} else {
-			if (modelInfo.meta.terminalId) {
-				delete modelInfo.meta.terminalId;
+			if (modelInfo.meta.machineId) {
+				delete modelInfo.meta.machineId;
 			}
+		}
+
+		if (imageModelId || defaultMeta.imageModelId) {
+			modelInfo.meta.imageModelId = imageModelId;
+		} else if (modelInfo.meta.imageModelId) {
+			delete modelInfo.meta.imageModelId;
+		}
+
+		if (videoModelId || defaultMeta.videoModelId) {
+			modelInfo.meta.videoModelId = videoModelId;
+		} else if (modelInfo.meta.videoModelId) {
+			delete modelInfo.meta.videoModelId;
 		}
 
 		if (voice.voice.trim()) modelInfo.meta.voice = { voice: voice.voice.trim() };
@@ -546,7 +633,7 @@
 			return;
 		}
 
-		if (name === '') {
+		if (name.trim() === '') {
 			toast.error($i18n.t('Model Name is required.'));
 			loading = false;
 
@@ -567,6 +654,13 @@
 			return;
 		}
 
+		if (knowledge.some((item) => item.status === 'error')) {
+			toast.error($i18n.t('Remove the files that failed to upload.'));
+			loading = false;
+
+			return;
+		}
+
 		info = structuredClone(modelInfo);
 
 		let saveAttempted = false;
@@ -577,13 +671,24 @@
 
 		try {
 			if (backgroundFile) {
-				const uploaded = await uploadFile(localStorage.token, backgroundFile, null, false, false);
+				const uploaded = await uploadFile(getAccessToken(), backgroundFile, null, false, false);
 				if (!uploaded?.id) throw new Error($i18n.t('Failed to upload background image.'));
 				uploadedId = uploaded.id;
 				info.meta.background_image_url = `/api/v1/files/${uploaded.id}/content`;
 			}
+			if (info.meta.profile_image_url?.startsWith('data:')) {
+				const blob = await (await fetch(info.meta.profile_image_url)).blob();
+				const uploaded = await uploadFile(
+					getAccessToken(),
+					new File([blob], `profile.${blob.type.split('/')[1]}`, { type: blob.type }),
+					null,
+					false,
+					false
+				);
+				info.meta.profile_image_url = `/api/v1/files/${uploaded.id}/content`;
+			}
 			if (avatarFile && info.meta.voice_avatar) {
-				const uploaded = await uploadFile(localStorage.token, avatarFile, null, false, false);
+				const uploaded = await uploadFile(getAccessToken(), avatarFile, null, false, false);
 				if (!uploaded?.id) throw new Error($i18n.t('Failed to upload avatar.'));
 				uploadedAvatarIds.push(uploaded.id);
 				info.meta.voice_avatar = { ...info.meta.voice_avatar, file_id: uploaded.id };
@@ -594,7 +699,7 @@
 				for (const id of new Set(avatarAssetIds(avatar))) {
 					if (!animationFiles[id]) continue;
 					const uploaded = await uploadFile(
-						localStorage.token,
+						getAccessToken(),
 						animationFiles[id],
 						null,
 						false,
@@ -629,7 +734,7 @@
 			// A lost response can follow a committed version. Keep its uploads until the outcome is known.
 			if (!saveAttempted) {
 				for (const fileId of [...uploadedAvatarIds, ...(uploadedId ? [uploadedId] : [])]) {
-					await deleteFileById(localStorage.token, fileId).catch(() => {});
+					await deleteFileById(getAccessToken(), fileId).catch(() => {});
 				}
 			}
 
@@ -660,9 +765,11 @@
 			enableDescription = model?.meta?.description !== null;
 
 			if (model.base_model_id) {
-				const base_model = $models
+				const base_model = $baseModels
 					.filter(
-						(m) => (!m?.preset && !(m?.arena ?? false)) || (edit && m.id === model.base_model_id)
+						(m) =>
+							!isMachine(m.owned_by) &&
+							((!m?.preset && !(m?.router ?? false)) || (edit && m.id === model.base_model_id))
 					)
 					.find((m) => [model.base_model_id, `${model.base_model_id}:latest`].includes(m.id));
 
@@ -704,7 +811,8 @@
 				}
 			});
 
-			toolIds = model?.meta?.toolIds ?? [];
+			toolIds = model?.meta?.toolIds ?? defaultMeta.toolIds ?? [];
+			subagents = { model_ids: model?.meta?.subagents?.model_ids ?? [] };
 			skillIds = model?.meta?.skillIds ?? [];
 			filterIds = model?.meta?.filterIds ?? [];
 			defaultFilterIds = model?.meta?.defaultFilterIds ?? [];
@@ -718,7 +826,9 @@
 			};
 			defaultFeatureIds = model?.meta?.defaultFeatureIds ?? defaultMeta.defaultFeatureIds ?? [];
 			builtinTools = model?.meta?.builtinTools ?? defaultMeta.builtinTools ?? {};
-			terminalId = model?.meta?.terminalId ?? '';
+			machineId = metaMachineIdOf(model?.meta) ?? metaMachineIdOf(defaultMeta) ?? '';
+			imageModelId = model?.meta?.imageModelId ?? defaultMeta.imageModelId ?? '';
+			videoModelId = model?.meta?.videoModelId ?? defaultMeta.videoModelId ?? '';
 			tts = { voice: model?.meta?.tts?.voice ?? '' };
 			voice = { voice: model?.meta?.voice?.voice ?? '' };
 
@@ -734,14 +844,7 @@
 	const productionHandler = async (value: any) => {
 		await loadModel(value);
 		try {
-			models.set(
-				await getModels(
-					localStorage.token,
-					$config?.features?.enable_direct_connections
-						? ($settings?.directConnections ?? null)
-						: null
-				)
-			);
+			models.set(await getModels(getAccessToken()));
 		} catch (error) {
 			toast.error(`${error}`);
 		}
@@ -749,27 +852,54 @@
 
 	onMount(async () => {
 		languages = await getLanguages();
-		await tools.set((await getTools(localStorage.token).catch(() => null)) ?? []);
-		skillsList = (await getSkills(localStorage.token).catch(() => null)) ?? [];
+		getTools(getAccessToken())
+			.catch(() => null)
+			.then((res) => tools.set(res ?? []));
+		getSkills(getAccessToken())
+			.catch(() => null)
+			.then((res) => (skillsList = res ?? []));
 		if (!$functions) {
-			await functions.set(await getFunctions(localStorage.token));
+			getFunctions(getAccessToken())
+				.then((res) => functions.set(res))
+				.catch(() => {});
 		}
 		if (suggestionTags.length === 0) {
-			await loadSuggestionTags();
+			loadSuggestionTags();
 		}
 		if (voices.length === 0) {
-			await loadVoices();
+			loadVoices();
+		}
+
+		if ($config?.features?.enable_image_generation && $imageModels === null) {
+			getImageModels(getAccessToken())
+				.catch(() => [])
+				.then((res) => imageModels.set(res));
+		}
+		if ($config?.features?.enable_video_generation && $videoModels === null) {
+			getVideoModels(getAccessToken())
+				.catch(() => [])
+				.then((res) => videoModels.set(res));
+		}
+		if (hasMachine) {
+			getMachines(getAccessToken())
+				.then((res) => (machines = res ?? []))
+				.catch(() => {});
 		}
 
 		// Fetch admin-configured default model metadata so the editor
 		// reflects the actual defaults rather than hardcoded values
-		const modelsConfig = await getModelsDefaults(localStorage.token).catch(() => null);
+		const modelsConfig = await getModelsDefaults(getAccessToken()).catch(() => null);
 		defaultMeta = modelsConfig?.DEFAULT_MODEL_METADATA ?? {};
+		defaultFunctionCalling = modelsConfig?.DEFAULT_FUNCTION_CALLING ?? null;
 
 		// Use admin defaults as base, falling back to hardcoded defaults
 		capabilities = { ...DEFAULT_CAPABILITIES, ...(defaultMeta.capabilities ?? {}) };
 		defaultFeatureIds = defaultMeta.defaultFeatureIds ?? [];
 		builtinTools = defaultMeta.builtinTools ?? {};
+		toolIds = defaultMeta.toolIds ?? [];
+		machineId = metaMachineIdOf(defaultMeta) ?? '';
+		imageModelId = defaultMeta.imageModelId ?? '';
+		videoModelId = defaultMeta.videoModelId ?? '';
 
 		// Scroll to top 'workspace-container' element
 		const workspaceContainer = document.getElementById('workspace-container');
@@ -825,6 +955,11 @@
 	/>
 	<ConfirmDialog
 		bind:show={showDiscard}
+		on:cancel={() => {
+			cancelDiscard?.();
+			cancelDiscard = null;
+			afterDiscard = null;
+		}}
 		title={$i18n.t('Discard unsaved changes?')}
 		message={$i18n.t('Your unsaved changes will be lost.')}
 		on:confirm={() => {
@@ -847,7 +982,7 @@
 				loading = true;
 				try {
 					const saved = await updateModelAccessGrants(
-						localStorage.token,
+						getAccessToken(),
 						model.id,
 						model.name,
 						grants
@@ -858,7 +993,7 @@
 					toast.success($i18n.t('Saved'));
 				} catch (error) {
 					accessGrants = structuredClone(model.access_grants ?? []);
-					toast.error(`${error}`);
+					toast.error(`${error?.detail ?? error}`);
 				} finally {
 					loading = false;
 				}
@@ -870,7 +1005,7 @@
 		<div class="flex shrink-0 items-center gap-3" class:px-3={!admin}>
 			{#if onBack}
 				<button
-					class="flex h-6 w-fit shrink-0 items-center gap-1 whitespace-nowrap rounded-md text-xs text-gray-400 transition-colors duration-75 hover:text-gray-700 dark:text-gray-600 dark:hover:text-gray-300"
+					class="flex h-6 w-fit shrink-0 items-center gap-1 whitespace-nowrap rounded-md text-xs text-base-400 transition-colors duration-75 hover:text-base-700 dark:text-base-600 dark:hover:text-base-300"
 					type="button"
 					on:click={() => {
 						discardThen(() => {
@@ -883,6 +1018,7 @@
 					<span>{$i18n.t('Back')}</span>
 				</button>
 			{/if}
+
 			{#if edit && model?.version_id && !readOnly}
 				<ModelHistory
 					bind:this={historyMenu}
@@ -894,19 +1030,26 @@
 					onProduction={productionHandler}
 				/>
 			{/if}
-			{#if !historical && !readOnly}
-				<div class="ms-auto flex shrink-0 items-center gap-1 pr-0.5">
+			<div class="ms-auto flex shrink-0 items-center gap-1 pe-0.5">
+				{#if edit && model?.id}<CommentsDropdown
+						bind:view={comments}
+						deepLink={!admin && !readOnly}
+						wrapperClassName="me-2"
+						resource={{ resource_type: 'model', resource_id: model.id }}
+					/>{/if}
+				{#if !historical && !readOnly}
 					<LanguageModeSelect
 						bind:value={editingLocale}
 						{languages}
 						{translatedLocales}
 						className="w-fit"
 					/>
-					{#if $user?.permissions?.sharing?.models || $user?.role === 'admin'}
-						<AccessButton on:click={() => (showAccessControlModal = true)} />
-					{/if}
-				</div>
-			{/if}
+				{/if}
+
+				{#if !historical && !readOnly && ($user?.permissions?.sharing?.models || $user?.role === 'admin')}
+					<AccessButton on:click={() => (showAccessControlModal = true)} />
+				{/if}
+			</div>
 		</div>
 
 		{#if selectingVersion}
@@ -926,7 +1069,7 @@
 			<div class="flex shrink-0 justify-end py-2" class:px-1={admin} class:px-3={!admin}>
 				<button
 					type="button"
-					class="flex h-7 items-center gap-1.5 rounded-lg bg-gray-900 px-2.5 text-xs text-white transition hover:bg-black disabled:opacity-60 dark:bg-gray-100 dark:text-gray-900 dark:hover:bg-white"
+					class="flex h-7 items-center gap-1.5 rounded-lg bg-base-900 px-2.5 text-xs text-base-0 transition hover:bg-base-1000 disabled:opacity-60 dark:bg-base-100 dark:text-base-900 dark:hover:bg-base-0"
 					disabled={promotingVersion}
 					on:click={() => historyMenu.requestPromotion()}
 				>
@@ -1045,7 +1188,7 @@
 									{:else}
 										<div
 											aria-hidden="true"
-											class="[mask-image:linear-gradient(to_bottom,black_15%,rgba(0,0,0,0.65)_40%,transparent_85%)] absolute inset-0 h-full w-full rounded-xl bg-gray-100 dark:bg-gray-850"
+											class="[mask-image:linear-gradient(to_bottom,black_15%,rgba(0,0,0,0.65)_40%,transparent_85%)] absolute inset-0 h-full w-full rounded-xl bg-base-100 dark:bg-base-850"
 										></div>
 									{/if}
 								</div>
@@ -1065,7 +1208,7 @@
 												class="group relative flex size-full items-center overflow-hidden rounded-xl {info
 													.meta.profile_image_url !== `${WEBUI_BASE_URL}/static/favicon.png`
 													? 'bg-transparent'
-													: 'bg-gray-50 dark:bg-gray-850'} ring-1 ring-gray-200/70 transition hover:ring-gray-300 dark:ring-white/10 dark:hover:ring-white/20"
+													: 'bg-base-50 dark:bg-base-850'} ring-1 ring-base-200/70 transition hover:ring-base-300 dark:ring-base-0/10 dark:hover:ring-base-0/20"
 												type="button"
 												aria-label={$i18n.t('Upload profile image')}
 												on:click={() => {
@@ -1087,11 +1230,11 @@
 												{/if}
 
 												<div
-													class="absolute bottom-0 right-0 z-10 opacity-0 transition group-hover:opacity-100 group-focus-within:opacity-100"
+													class="absolute bottom-0 end-0 z-10 opacity-0 transition group-hover:opacity-100 group-focus-within:opacity-100"
 												>
 													<div class="m-1">
 														<div
-															class="rounded-full bg-gray-900 p-1 text-white shadow-sm transition dark:bg-white dark:text-black"
+															class="rounded-full bg-base-900 p-1 text-base-0 shadow-sm transition dark:bg-base-0 dark:text-base-1000"
 														>
 															<svg
 																xmlns="http://www.w3.org/2000/svg"
@@ -1110,13 +1253,13 @@
 												</div>
 
 												<div
-													class="absolute inset-0 bg-white opacity-0 transition group-hover:opacity-20 dark:bg-black"
+													class="absolute inset-0 bg-base-0 opacity-0 transition group-hover:opacity-20 dark:bg-base-1000"
 												></div>
 											</button>
 
 											{#if info.meta.profile_image_url && info.meta.profile_image_url !== `${WEBUI_BASE_URL}/static/favicon.png`}
 												<button
-													class="absolute left-1/2 top-full mt-1 -translate-x-1/2 text-[0.5rem] leading-none text-gray-400 opacity-0 transition group-hover:opacity-60 hover:text-gray-500 hover:opacity-100 group-focus-within:opacity-60 dark:text-gray-600 dark:hover:text-gray-400"
+													class="absolute left-1/2 top-full mt-1 -translate-x-1/2 text-[0.5rem] leading-none text-base-400 opacity-0 transition group-hover:opacity-60 hover:text-base-500 hover:opacity-100 group-focus-within:opacity-60 dark:text-base-600 dark:hover:text-base-400"
 													on:click={() => {
 														info.meta.profile_image_url = `${WEBUI_BASE_URL}/static/favicon.png`;
 													}}
@@ -1133,8 +1276,9 @@
 													<input
 														class="min-w-0 flex-1 {($settings?.highContrastMode ?? false)
 															? 'min-h-6'
-															: ''} bg-transparent text-base leading-tight text-gray-900 outline-hidden placeholder:text-gray-300 dark:text-white dark:placeholder:text-gray-700 md:text-lg"
+															: ''} bg-transparent text-base leading-tight text-base-900 outline-hidden placeholder:text-base-300 dark:text-base-0 dark:placeholder:text-base-700 md:text-lg"
 														placeholder={name || $i18n.t('Model Name')}
+														aria-label={$i18n.t('Model Name')}
 														value={localizedField('name')}
 														on:input={(e) =>
 															setLocalizedField(
@@ -1146,22 +1290,23 @@
 													<input
 														class="min-w-0 flex-1 {($settings?.highContrastMode ?? false)
 															? 'min-h-6'
-															: ''} bg-transparent text-base leading-tight text-gray-900 outline-hidden placeholder:text-gray-300 dark:text-white dark:placeholder:text-gray-700 md:text-lg"
+															: ''} bg-transparent text-base leading-tight text-base-900 outline-hidden placeholder:text-base-300 dark:text-base-0 dark:placeholder:text-base-700 md:text-lg"
 														placeholder={$i18n.t('Model Name')}
+														aria-label={$i18n.t('Model Name')}
 														bind:value={name}
 														required
 													/>
 												{/if}
 												{#if !readOnly}
 													<div
-														class="[@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover/header:opacity-100 [@media(hover:hover)]:group-focus-within/header:opacity-100 absolute bottom-full right-3 mb-1 md:static md:mb-0 flex shrink-0 items-center gap-1 text-xs"
+														class="[@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover/header:opacity-100 [@media(hover:hover)]:group-focus-within/header:opacity-100 absolute bottom-full end-3 mb-1 md:static md:mb-0 flex shrink-0 items-center gap-1 text-xs"
 													>
 														{#if loading}<Spinner />{/if}
 														<!-- Previous labels retained for i18n extraction: {$i18n.t('Background Image')} -->
 														{#if backgroundPreview || info.meta.background_image_url}
 															<button
 																type="button"
-																class="rounded-md px-1 py-1 text-xs font-normal text-gray-500 transition hover:text-gray-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-50 dark:text-gray-400 dark:hover:text-gray-300"
+																class="rounded-md px-1 py-1 text-xs font-normal text-base-500 transition hover:text-base-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-50 dark:text-base-400 dark:hover:text-base-300"
 																disabled={loading}
 																title={$i18n.t(
 																	'PNG, JPEG, WebP, or GIF. Up to 5 MiB and 25 megapixels.'
@@ -1170,7 +1315,7 @@
 															>
 															<button
 																type="button"
-																class="rounded-md px-1 py-1 text-xs font-normal text-gray-500 transition hover:text-gray-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-50 dark:text-gray-400 dark:hover:text-gray-300"
+																class="rounded-md px-1 py-1 text-xs font-normal text-base-500 transition hover:text-base-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-50 dark:text-base-400 dark:hover:text-base-300"
 																disabled={loading}
 																on:click={() => {
 																	clearBackgroundPreview();
@@ -1181,7 +1326,7 @@
 														{:else}
 															<button
 																type="button"
-																class="flex items-center gap-1.5 rounded-md px-2 py-1 text-xs text-gray-500 transition hover:text-gray-700 disabled:opacity-50 dark:text-gray-400 dark:hover:text-gray-300"
+																class="flex items-center gap-1.5 rounded-md px-2 py-1 text-xs text-base-500 transition hover:text-base-700 disabled:opacity-50 dark:text-base-400 dark:hover:text-base-300"
 																disabled={loading}
 																title={$i18n.t(
 																	'PNG, JPEG, WebP, or GIF. Up to 5 MiB and 25 megapixels.'
@@ -1199,7 +1344,7 @@
 											{#if editingLocale}
 												<div class="mt-1 flex items-center justify-end gap-3 text-[0.6875rem]">
 													<div
-														class="flex shrink-0 items-center gap-2 text-gray-500 dark:text-gray-400"
+														class="flex shrink-0 items-center gap-2 text-base-500 dark:text-base-400"
 													>
 														<button type="button" on:click={() => setLocalizedField('name', name)}>
 															{$i18n.t('Copy default')}
@@ -1216,8 +1361,9 @@
 											<input
 												class="block w-full {($settings?.highContrastMode ?? false)
 													? 'min-h-6'
-													: ''} bg-transparent py-0.5 text-xs text-gray-500 outline-hidden placeholder:text-gray-300 dark:text-gray-500 dark:placeholder:text-gray-700"
+													: ''} bg-transparent py-0.5 text-xs text-base-500 outline-hidden placeholder:text-base-300 dark:text-base-500 dark:placeholder:text-base-700"
 												placeholder={$i18n.t('Model ID')}
+												aria-label={$i18n.t('Model ID')}
 												bind:value={id}
 												disabled={edit}
 												required
@@ -1230,12 +1376,12 @@
 								<div>
 									<div class="mb-1 flex w-full items-center justify-between">
 										{#if editingLocale}
-											<div class="self-center text-xs font-normal text-gray-600 dark:text-gray-400">
+											<div class="self-center text-xs font-normal text-base-600 dark:text-base-400">
 												{$i18n.t('Description ({{language}})', {
 													language: editingLocaleLabel || editingLocale
 												})}
 											</div>
-											<div class="flex items-center gap-2 text-xs text-gray-500 dark:text-gray-400">
+											<div class="flex items-center gap-2 text-xs text-base-500 dark:text-base-400">
 												<button
 													type="button"
 													on:click={() =>
@@ -1254,14 +1400,14 @@
 											aria-label={enableDescription ? $i18n.t('Custom description enabled') : $i18n.t('Default description enabled')}
 											-->
 											<button
-												class="grid w-full grid-cols-[7rem_minmax(0,1fr)] items-center gap-2 rounded-sm text-start text-xs font-normal text-gray-500 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 sm:grid-cols-[8rem_minmax(0,1fr)]"
+												class="grid w-full grid-cols-[7rem_minmax(0,1fr)] items-center gap-2 rounded-sm text-start text-xs font-normal text-base-500 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 sm:grid-cols-[8rem_minmax(0,1fr)]"
 												type="button"
 												aria-pressed={enableDescription ? 'true' : 'false'}
 												on:click={() => {
 													enableDescription = !enableDescription;
 												}}
 											>
-												<span class="font-normal text-gray-600 dark:text-gray-400">
+												<span class="font-normal text-base-600 dark:text-base-400">
 													{$i18n.t('Description')}
 												</span>
 												{#if !enableDescription}
@@ -1275,7 +1421,7 @@
 
 									{#if editingLocale}
 										<Textarea
-											className="w-full resize-none overflow-y-hidden bg-transparent py-1 text-[0.8125rem] outline-hidden placeholder:text-gray-300 dark:placeholder:text-gray-700 font-normal text-gray-900 dark:text-gray-100"
+											className="w-full resize-none overflow-y-hidden bg-transparent py-1 text-[0.8125rem] outline-hidden placeholder:text-base-300 dark:placeholder:text-base-700 font-normal text-base-900 dark:text-base-100"
 											placeholder={info.meta.description ||
 												$i18n.t('Add a short description about what this model does')}
 											minSize={32}
@@ -1288,7 +1434,7 @@
 										/>
 									{:else if enableDescription}
 										<Textarea
-											className="w-full resize-none overflow-y-hidden bg-transparent py-1 text-[0.8125rem] outline-hidden placeholder:text-gray-300 dark:placeholder:text-gray-700 font-normal text-gray-900 dark:text-gray-100"
+											className="w-full resize-none overflow-y-hidden bg-transparent py-1 text-[0.8125rem] outline-hidden placeholder:text-base-300 dark:placeholder:text-base-700 font-normal text-base-900 dark:text-base-100"
 											placeholder={$i18n.t('Add a short description about what this model does')}
 											minSize={32}
 											bind:value={info.meta.description}
@@ -1301,7 +1447,7 @@
 										<div
 											class="grid min-w-0 grid-cols-[7rem_minmax(0,1fr)] items-center gap-2 sm:grid-cols-[8rem_minmax(0,1fr)]"
 										>
-											<div class="text-xs font-normal text-gray-600 dark:text-gray-400">
+											<div class="text-xs font-normal text-base-600 dark:text-base-400">
 												<ModelSettingsLabel
 													label={$i18n.t('Base Model (From)')}
 													description={$i18n.t(
@@ -1315,8 +1461,8 @@
 													id="workspace-base-model"
 													placeholder={$i18n.t('Select a base model')}
 													searchPlaceholder={$i18n.t('Search a model')}
-													items={getBaseModelItems($models)}
-													triggerClassName="text-xs font-normal text-gray-900 dark:text-gray-100"
+													items={getBaseModelItems($baseModels)}
+													triggerClassName="text-xs font-normal text-base-900 dark:text-base-100"
 													selectionOnly
 													{includeHidden}
 													bind:value={info.base_model_id}
@@ -1328,7 +1474,7 @@
 									<div
 										class="grid min-w-0 grid-cols-[7rem_minmax(0,1fr)] items-start gap-2 sm:grid-cols-[8rem_minmax(0,1fr)]"
 									>
-										<div class="pt-1 text-xs font-normal text-gray-600 dark:text-gray-400">
+										<div class="pt-1 text-xs font-normal text-base-600 dark:text-base-400">
 											<ModelSettingsLabel
 												label={$i18n.t('Tags')}
 												description={$i18n.t(
@@ -1360,10 +1506,15 @@
 						</fieldset>
 
 						<div class="px-2.5 md:px-4">
+							{#if $user?.role === 'admin' && !readOnly}
+								<div class="mt-2">
+									<ProviderDetails model={reportedModel} />
+								</div>
+							{/if}
 							<section class="mt-4">
 								<div class="space-y-2 px-1">
 									<div
-										class="flex items-center justify-between gap-2 text-xs font-normal text-gray-600 dark:text-gray-400"
+										class="flex items-center justify-between gap-2 text-xs font-normal text-base-600 dark:text-base-400"
 									>
 										<ModelSettingsLabel
 											label={$i18n.t('System Prompt')}
@@ -1374,7 +1525,7 @@
 										{#if !readOnly && !historical}
 											<button
 												type="button"
-												class="shrink-0 rounded-md px-2 py-1 text-gray-500 hover:text-gray-900 disabled:opacity-50 dark:hover:text-gray-100"
+												class="shrink-0 rounded-md px-2 py-1 text-base-500 hover:text-base-900 disabled:opacity-50 dark:hover:text-base-100"
 												disabled={loading || promotingVersion}
 												on:click={compareRevision}>{$i18n.t('Compare revision')}</button
 											>
@@ -1386,7 +1537,7 @@
 											<div>
 												<Textarea
 													ariaLabel={$i18n.t('System Prompt')}
-													className="min-h-12 w-full resize-none overflow-y-hidden bg-transparent py-1 text-[0.8125rem] outline-hidden placeholder:text-gray-300 dark:placeholder:text-gray-700 font-normal text-gray-900 dark:text-gray-100"
+													className="min-h-12 w-full resize-none overflow-y-hidden bg-transparent py-1 text-[0.8125rem] outline-hidden placeholder:text-base-300 dark:placeholder:text-base-700 font-normal text-base-900 dark:text-base-100"
 													placeholder={$i18n.t(
 														'Write your model system prompt content here\ne.g.) You are Mario from Super Mario Bros, acting as an assistant.'
 													)}
@@ -1396,13 +1547,13 @@
 												/>
 											</div>
 											{#if chatVariablesPreview.fields.length > 0 || chatVariablesPreview.userFields.length > 0 || chatVariablesPreview.warnings.length > 0}
-												<div class="mt-2 border-t border-gray-100/60 pt-2 dark:border-gray-850/60">
+												<div class="mt-2 border-t border-base-100/60 pt-2 dark:border-base-850/60">
 													<div class="mb-1.5 flex items-center justify-between gap-2">
-														<div class="text-xs font-normal text-gray-600 dark:text-gray-400">
+														<div class="text-xs font-normal text-base-600 dark:text-base-400">
 															{$i18n.t('Detected Variables')}
 														</div>
 														{#if chatVariablesPreview.fields.length + chatVariablesPreview.userFields.length > 0}
-															<div class="text-[0.6875rem] text-gray-400 dark:text-gray-600">
+															<div class="text-[0.6875rem] text-base-400 dark:text-base-600">
 																{chatVariablesPreview.fields.length +
 																	chatVariablesPreview.userFields.length}
 															</div>
@@ -1411,17 +1562,17 @@
 
 													{#if chatVariablesPreview.fields.length > 0}
 														<div
-															class="mb-1 text-[0.6875rem] font-normal text-gray-600 dark:text-gray-400"
+															class="mb-1 text-[0.6875rem] font-normal text-base-600 dark:text-base-400"
 														>
 															{$i18n.t('Chat Variables')}
 														</div>
 														<div class="flex flex-wrap gap-x-3 gap-y-1.5 text-xs">
 															{#each chatVariablesPreview.fields as field}
 																<div
-																	class="flex items-center gap-1 font-normal text-gray-900 dark:text-gray-100"
+																	class="flex items-center gap-1 font-normal text-base-900 dark:text-base-100"
 																>
 																	<span class="font-medium">{field.key}</span>
-																	<span class="text-gray-400 dark:text-gray-600">{field.type}</span>
+																	<span class="text-base-400 dark:text-base-600">{field.type}</span>
 																	{#if field.required}
 																		<span class="text-amber-600 dark:text-amber-400">required</span>
 																	{/if}
@@ -1432,14 +1583,14 @@
 
 													{#if chatVariablesPreview.userFields.length > 0}
 														<div
-															class="mb-1 mt-2 text-[0.6875rem] font-normal text-gray-600 dark:text-gray-400"
+															class="mb-1 mt-2 text-[0.6875rem] font-normal text-base-600 dark:text-base-400"
 														>
 															{$i18n.t('User Variables')}
 														</div>
 														<div class="flex flex-wrap gap-x-3 gap-y-1.5 text-xs">
 															{#each chatVariablesPreview.userFields as field}
 																<div
-																	class="flex items-center gap-1 font-normal text-gray-900 dark:text-gray-100"
+																	class="flex items-center gap-1 font-normal text-base-900 dark:text-base-100"
 																>
 																	<span class="font-medium">{field.key}</span>
 																</div>
@@ -1467,14 +1618,14 @@
 											on:click={() => {
 												showSystemPrompt = true;
 											}}
-											class="w-full cursor-text text-start line-clamp-5 whitespace-pre-wrap break-words text-[0.8125rem] font-normal text-gray-900 dark:text-gray-100"
+											class="w-full cursor-text text-start line-clamp-5 whitespace-pre-wrap break-words text-[0.8125rem] font-normal text-base-900 dark:text-base-100"
 										>
 											{system}
 										</button>
 									{/if}
 									{#if system.trim()}
 										<button
-											class="block text-xs text-gray-500 transition hover:text-gray-700 dark:hover:text-gray-300"
+											class="block text-xs text-base-500 transition hover:text-base-700 dark:hover:text-base-300"
 											type="button"
 											aria-expanded={showSystemPrompt}
 											on:click={() => {
@@ -1493,7 +1644,7 @@
 										aria-expanded={showAdvanced}
 										on:click={() => (showAdvanced = !showAdvanced)}
 									>
-										<span class="font-normal text-gray-600 dark:text-gray-400"
+										<span class="font-normal text-base-600 dark:text-base-400"
 											><ModelSettingsLabel
 												label={$i18n.t('Advanced Params')}
 												description={$i18n.t(
@@ -1501,19 +1652,19 @@
 												)}
 											/></span
 										>
-										<span class="text-gray-900 dark:text-gray-100">
+										<span class="text-base-900 dark:text-base-100">
 											<!-- Previous non-plural key retained for i18n extraction: {$i18n.t('{{count}} modified')} -->
 											{modifiedParamCount
 												? $i18n.t('{{count}} modified', { count: modifiedParamCount })
 												: $i18n.t('Default')}
 										</span>
 										<ChevronRight
-											className={`size-3 text-gray-400 transition-transform ${showAdvanced ? 'rotate-90' : ''}`}
+											className={`size-3 text-base-400 transition-transform ${showAdvanced ? 'rotate-90' : ''}`}
 										/>
 									</button>
 
 									{#if showAdvanced}
-										<fieldset disabled={readOnly} class="min-w-0 my-2 pl-3">
+										<fieldset disabled={readOnly} class="min-w-0 my-2 ps-3">
 											<AdvancedParams admin={true} custom={true} layout="grid" bind:params />
 										</fieldset>
 									{/if}
@@ -1534,14 +1685,14 @@
 											>
 												{#each Object.entries(fields) as [key, original] (key)}
 													<div
-														class="rounded-xl px-2 py-1.5 focus-within:bg-gray-50 dark:focus-within:bg-gray-850 {info.meta.i18n?.[
+														class="rounded-xl px-2 py-1.5 focus-within:bg-base-50 dark:focus-within:bg-base-850 {info.meta.i18n?.[
 															editingLocale
 														]?.[key]?.trim()
 															? ''
 															: 'opacity-60 focus-within:opacity-100'}"
 													>
 														<Textarea
-															className="min-h-5 w-full min-w-0 resize-none overflow-hidden bg-transparent text-[0.8125rem] font-normal leading-5 text-gray-900 outline-hidden placeholder:text-gray-500 dark:text-gray-100 dark:placeholder:text-gray-400"
+															className="min-h-5 w-full min-w-0 resize-none overflow-hidden bg-transparent text-[0.8125rem] font-normal leading-5 text-base-900 outline-hidden placeholder:text-base-500 dark:text-base-100 dark:placeholder:text-base-400"
 															placeholder={original}
 															value={info.meta.i18n?.[editingLocale]?.[key] ?? ''}
 															onInput={(event) =>
@@ -1554,11 +1705,11 @@
 												{/each}
 												{#if customized}
 													<div
-														class="flex justify-end px-2 py-1 text-xs text-gray-500 dark:text-gray-400"
+														class="flex justify-end px-2 py-1 text-xs text-base-500 dark:text-base-400"
 													>
 														<button
 															type="button"
-															class="hover:text-gray-900 disabled:opacity-40 dark:hover:text-gray-100"
+															class="hover:text-base-900 disabled:opacity-40 dark:hover:text-base-100"
 															on:click={() => Object.keys(fields).forEach(clearLocalizedField)}
 															>{$i18n.t('Use default')}</button
 														>
@@ -1608,7 +1759,7 @@
 													slot="label"
 													disabled={readOnly}
 													type="button"
-													class="hover:text-gray-900 disabled:opacity-40 dark:hover:text-gray-100"
+													class="hover:text-base-900 disabled:opacity-40 dark:hover:text-base-100"
 													on:click={() => {
 														customPromptDraft = structuredClone(info.meta.suggestion_prompts);
 														info.meta.suggestion_prompts = null;
@@ -1617,12 +1768,12 @@
 											</PromptSuggestions>
 										{:else}
 											<div
-												class="flex items-center justify-between gap-3 px-1 py-1 text-xs text-gray-500 dark:text-gray-400"
+												class="flex items-center justify-between gap-3 px-1 py-1 text-xs text-base-500 dark:text-base-400"
 											>
 												<span>{$i18n.t('Using default prompt suggestions')}</span>
 												<button
 													type="button"
-													class="shrink-0 hover:text-gray-900 dark:hover:text-gray-100"
+													class="shrink-0 hover:text-base-900 dark:hover:text-base-100"
 													on:click={() => {
 														info.meta.suggestion_prompts = customPromptDraft ?? [
 															{ content: '', title: ['', ''] }
@@ -1634,7 +1785,7 @@
 									</ModelSettingsSection>
 								</section>
 
-								<hr class="my-3 border-gray-100/60 dark:border-gray-850/60" />
+								<hr class="my-3 border-base-100/60 dark:border-base-850/60" />
 
 								<div class="my-3 space-y-0.5">
 									<Knowledge bind:selectedItems={knowledge} disabled={readOnly} />
@@ -1643,11 +1794,14 @@
 										tools={$tools ?? []}
 										disabled={readOnly}
 									/>
-									<SkillsSelector
-										bind:selectedSkillIds={skillIds}
-										skills={skillsList}
-										disabled={readOnly}
-									/>
+									<!-- Lazy loading lists every skill to native models, so attached skills change nothing. -->
+									{#if !($config?.features?.enable_skill_lazy_loading && capabilities.builtin_tools && builtinTools.skills !== false && (params.function_calling ?? defaultFunctionCalling) !== 'legacy')}
+										<SkillsSelector
+											bind:selectedSkillIds={skillIds}
+											skills={skillsList}
+											disabled={readOnly}
+										/>
+									{/if}
 									{#if ($functions ?? []).some((func) => func.type === 'filter')}
 										<FiltersSelector
 											bind:selectedFilterIds={filterIds}
@@ -1667,10 +1821,54 @@
 								<div class="space-y-0.5">
 									<Capabilities
 										bind:capabilities
+										functionCalling={params.function_calling ?? defaultFunctionCalling}
 										bind:defaultFeatureIds
 										bind:builtinTools
 										disabled={readOnly}
 									/>
+									<!-- $i18n.t('Models this model can delegate to. Users must have access to them. Leave empty to use the current model.') -->
+									{#if $config?.features?.enable_subagents && capabilities.builtin_tools && builtinTools.subagents !== false && $visibleControls['model_editor.tools.subagents']}
+										<ModelSettingsSection
+											label={$i18n.t('settings.admin.models.builtinTools.subagents.label')}
+											description={$i18n.t(
+												'Models this model can delegate to. Users must have access to them. Leave empty to use the default subagent models.'
+											)}
+											summary={subagents.model_ids
+												.map((id) => $baseModels.find((model) => model.id === id)?.name || id)
+												.join(', ') || $i18n.t('Default')}
+										>
+											<TypeaheadSelector
+												id="model-subagents"
+												label={$i18n.t('Models')}
+												items={($baseModels ?? [])
+													.filter((model) => !('owner_id' in model && model.owner_id))
+													.map((model) => ({
+														id: model.id,
+														name: model.name,
+														meta: model.info?.meta
+													}))}
+												selectedIds={subagents.model_ids}
+												disabled={readOnly}
+												placeholder={$i18n.t('Search Models')}
+												emptyLabel={$i18n.t('No models found')}
+												variant="dropdown"
+												on:select={(e) => {
+													subagents.model_ids = subagents.model_ids.includes(e.detail.id)
+														? subagents.model_ids.filter((id) => id !== e.detail.id)
+														: [...subagents.model_ids, e.detail.id];
+												}}
+												on:enableall={(e) => {
+													subagents.model_ids = [
+														...new Set([
+															...subagents.model_ids,
+															...e.detail.map((model) => model.id)
+														])
+													];
+												}}
+												on:clear={() => (subagents.model_ids = [])}
+											/>
+										</ModelSettingsSection>
+									{/if}
 									<ModelSettingsSection
 										label={$i18n.t('Voice')}
 										description={$i18n.t(
@@ -1697,13 +1895,13 @@
 												<div class="flex min-w-0 items-center">
 													<label
 														for="realtime-voice-input"
-														class="self-center text-xs font-normal text-gray-600 dark:text-gray-400"
+														class="self-center text-xs font-normal text-base-600 dark:text-base-400"
 													>
 														{$i18n.t('Realtime Voice')}
 													</label>
 												</div>
 												<TTSVoiceInput
-													className="w-full font-normal text-gray-900 dark:text-gray-100"
+													className="w-full font-normal text-base-900 dark:text-base-100"
 													id="realtime-voice"
 													bind:value={voice.voice}
 													placeholder={$i18n.t('Admin default')}
@@ -1720,27 +1918,52 @@
 											class="grid min-h-8 grid-cols-[7rem_minmax(0,1fr)] items-center gap-2 px-1 text-xs sm:grid-cols-[8rem_minmax(0,1fr)]"
 										>
 											<div class="flex min-w-0 items-center">
-												<div
-													class="self-center text-xs font-normal text-gray-600 dark:text-gray-400"
+												<label
+													for="tts-voice-input"
+													class="self-center text-xs font-normal text-base-600 dark:text-base-400"
 												>
 													{$i18n.t('TTS Voice')}
-												</div>
+												</label>
 											</div>
 											<TTSVoiceInput
-												className="w-full font-normal text-gray-900 dark:text-gray-100"
+												className="w-full font-normal text-base-900 dark:text-base-100"
 												bind:value={tts.voice}
 												{voices}
 												placeholder={$i18n.t('e.g. alloy, echo, shimmer')}
 											/>
 										</div>
 									</ModelSettingsSection>
-									{#if capabilities.terminal && hasTerminal}
-										<TerminalSelector bind:terminalId />
+									{#if showImageModel || showVideoModel}
+										<ModelSettingsSection
+											label={$i18n.t('Images & Videos')}
+											description={$i18n.t(
+												'Choose the image and video models used for chats with this model, unless the user picks another.'
+											)}
+											summary={mediaSummary}
+										>
+											{#if showImageModel}
+												<ImageModelSelector bind:imageModelId label={$i18n.t('Image model')} />
+											{/if}
+											{#if showVideoModel}
+												<VideoModelSelector bind:videoModelId label={$i18n.t('Video model')} />
+											{/if}
+										</ModelSettingsSection>
+									{/if}
+									{#if showMachine}
+										<ModelSettingsSection
+											label={$i18n.t('Machine')}
+											description={$i18n.t(
+												'Choose the machine selected by default for chats with this model.'
+											)}
+											summary={machineSummary}
+										>
+											<MachineSelector bind:machineId label={$i18n.t('Default')} />
+										</ModelSettingsSection>
 									{/if}
 								</div>
 							</fieldset>
 
-							<div class="my-2 text-xs text-gray-400 dark:text-gray-500">
+							<div class="my-2 text-xs text-base-400 dark:text-base-500">
 								<div
 									class="flex w-full items-center gap-2 {($settings?.highContrastMode ?? false)
 										? ''
@@ -1774,7 +1997,8 @@
 								{#if showPreview}
 									<div class="pt-2">
 										<textarea
-											class="w-full bg-transparent text-xs leading-5 outline-hidden resize-none font-normal text-gray-900 dark:text-gray-100"
+											aria-label={$i18n.t('JSON Preview')}
+											class="w-full bg-transparent text-xs leading-5 outline-hidden resize-none font-normal text-base-900 dark:text-base-100"
 											rows="8"
 											value={JSON.stringify(readOnly ? model : modelInfo, null, 2)}
 											disabled
@@ -1806,7 +2030,7 @@
 				{/if}
 				<button
 					form={formId}
-					class="flex h-7 shrink-0 items-center justify-center gap-1.5 rounded-lg bg-gray-900 px-2.5 text-xs font-normal text-white transition hover:bg-black disabled:opacity-60 dark:bg-gray-100 dark:text-gray-900 dark:hover:bg-white"
+					class="flex h-7 shrink-0 items-center justify-center gap-1.5 rounded-lg bg-base-900 px-2.5 text-xs font-normal text-base-0 transition hover:bg-base-1000 disabled:opacity-60 dark:bg-base-100 dark:text-base-900 dark:hover:bg-base-0"
 					type="submit"
 					disabled={loading || (edit && !configurationChanged)}
 				>

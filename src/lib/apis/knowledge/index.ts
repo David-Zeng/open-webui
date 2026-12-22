@@ -1,10 +1,35 @@
 import { WEBUI_API_BASE_URL } from '$lib/constants';
 
+type KnowledgeMeta = {
+	max_file_count: number | null;
+	max_file_size: number | null;
+};
+
+export const validateKnowledgeUpload = async (
+	token: string,
+	id: string,
+	count: number,
+	removedFileIds: string[] = [],
+	fileSize?: number
+) => {
+	const res = await fetch(`${WEBUI_API_BASE_URL}/knowledge/${id}/files/validate`, {
+		method: 'POST',
+		headers: {
+			'Content-Type': 'application/json',
+			...(token && { authorization: `Bearer ${token}` })
+		},
+		body: JSON.stringify({ count, removed_file_ids: removedFileIds, file_size: fileSize })
+	});
+	if (!res.ok) throw (await res.json()).detail;
+	return res.json();
+};
+
 export const createNewKnowledge = async (
 	token: string,
 	name: string,
 	description: string,
-	accessGrants: object[]
+	accessGrants: object[],
+	meta?: KnowledgeMeta
 ) => {
 	let error = null;
 
@@ -13,12 +38,13 @@ export const createNewKnowledge = async (
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
+			...(token && { authorization: `Bearer ${token}` })
 		},
 		body: JSON.stringify({
 			name: name,
 			description: description,
-			access_grants: accessGrants
+			access_grants: accessGrants,
+			meta: meta
 		})
 	})
 		.then(async (res) => {
@@ -46,7 +72,7 @@ export const getExternalKnowledgeConnections = async (token: string) => {
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
+			...(token && { authorization: `Bearer ${token}` })
 		}
 	})
 		.then(async (res) => {
@@ -74,7 +100,7 @@ export const createExternalKnowledgeConnection = async (token: string, connectio
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
+			...(token && { authorization: `Bearer ${token}` })
 		},
 		body: JSON.stringify(connection)
 	})
@@ -107,7 +133,7 @@ export const updateExternalKnowledgeConnection = async (
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
+			...(token && { authorization: `Bearer ${token}` })
 		},
 		body: JSON.stringify(connection)
 	})
@@ -136,7 +162,7 @@ export const deleteExternalKnowledgeConnection = async (token: string, id: strin
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
+			...(token && { authorization: `Bearer ${token}` })
 		}
 	})
 		.then(async (res) => {
@@ -164,7 +190,7 @@ export const testExternalKnowledgeConnection = async (token: string, id: string)
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
+			...(token && { authorization: `Bearer ${token}` })
 		}
 	})
 		.then(async (res) => {
@@ -198,7 +224,7 @@ export const testExternalKnowledgeRetrieval = async (
 			headers: {
 				Accept: 'application/json',
 				'Content-Type': 'application/json',
-				authorization: `Bearer ${token}`
+				...(token && { authorization: `Bearer ${token}` })
 			},
 			body: JSON.stringify(payload)
 		}
@@ -228,7 +254,36 @@ export const testExternalKnowledgeSource = async (token: string, payload: object
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
+			...(token && { authorization: `Bearer ${token}` })
+		},
+		body: JSON.stringify(payload)
+	})
+		.then(async (res) => {
+			if (!res.ok) throw await res.json();
+			return res.json();
+		})
+		.catch((err) => {
+			error = err.detail;
+			console.error(err);
+			return null;
+		});
+
+	if (error) {
+		throw error;
+	}
+
+	return res;
+};
+
+export const listExternalKnowledgeStores = async (token: string, payload: object) => {
+	let error = null;
+
+	const res = await fetch(`${WEBUI_API_BASE_URL}/knowledge/external/source/stores`, {
+		method: 'POST',
+		headers: {
+			Accept: 'application/json',
+			'Content-Type': 'application/json',
+			...(token && { authorization: `Bearer ${token}` })
 		},
 		body: JSON.stringify(payload)
 	})
@@ -257,7 +312,7 @@ export const createExternalKnowledgeSource = async (token: string, payload: obje
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
+			...(token && { authorization: `Bearer ${token}` })
 		},
 		body: JSON.stringify(payload)
 	})
@@ -286,7 +341,7 @@ export const updateExternalKnowledgeSource = async (token: string, id: string, p
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
+			...(token && { authorization: `Bearer ${token}` })
 		},
 		body: JSON.stringify({ ...payload, access_grants: undefined })
 	})
@@ -315,7 +370,7 @@ export const createExternalKnowledge = async (token: string, payload: object) =>
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
+			...(token && { authorization: `Bearer ${token}` })
 		},
 		body: JSON.stringify(payload)
 	})
@@ -347,7 +402,7 @@ export const getKnowledgeBases = async (token: string = '', page: number | null 
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
+			...(token && { authorization: `Bearer ${token}` })
 		}
 	})
 		.then(async (res) => {
@@ -378,7 +433,9 @@ export const searchKnowledgeBases = async (
 	source: string | null = null,
 	orderBy: string | null = null,
 	direction: string | null = null,
-	signal?: AbortSignal
+	signal?: AbortSignal,
+	ownerIds: string[] = [],
+	permission: string | null = null
 ) => {
 	let error = null;
 
@@ -386,6 +443,8 @@ export const searchKnowledgeBases = async (
 	if (query) searchParams.append('query', query);
 	if (viewOption) searchParams.append('view_option', viewOption);
 	if (source) searchParams.append('source', source);
+	for (const owner of ownerIds) searchParams.append('owner_ids', owner);
+	if (permission) searchParams.append('permission', permission);
 	if (page) searchParams.append('page', page.toString());
 	if (orderBy) searchParams.append('order_by', orderBy);
 	if (direction) searchParams.append('direction', direction);
@@ -396,7 +455,7 @@ export const searchKnowledgeBases = async (
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
+			...(token && { authorization: `Bearer ${token}` })
 		}
 	})
 		.then(async (res) => {
@@ -420,6 +479,34 @@ export const searchKnowledgeBases = async (
 	return res;
 };
 
+export const getKnowledgeOwners = async (token: string) => {
+	let error = null;
+
+	const res = await fetch(`${WEBUI_API_BASE_URL}/knowledge/owners`, {
+		method: 'GET',
+		headers: {
+			Accept: 'application/json',
+			'Content-Type': 'application/json',
+			...(token && { authorization: `Bearer ${token}` })
+		}
+	})
+		.then(async (res) => {
+			if (!res.ok) throw await res.json();
+			return res.json();
+		})
+		.catch((err) => {
+			error = err.detail;
+			console.error(err);
+			return null;
+		});
+
+	if (error) {
+		throw error;
+	}
+
+	return res;
+};
+
 export const searchKnowledgeFiles = async (
 	token: string,
 	query?: string | null,
@@ -427,7 +514,8 @@ export const searchKnowledgeFiles = async (
 	orderBy?: string | null,
 	direction?: string | null,
 	page: number = 1,
-	includeContent: boolean = false
+	includeContent: boolean = false,
+	signal?: AbortSignal
 ) => {
 	let error = null;
 
@@ -443,10 +531,11 @@ export const searchKnowledgeFiles = async (
 		`${WEBUI_API_BASE_URL}/knowledge/search/files?${searchParams.toString()}`,
 		{
 			method: 'GET',
+			signal,
 			headers: {
 				Accept: 'application/json',
 				'Content-Type': 'application/json',
-				authorization: `Bearer ${token}`
+				...(token && { authorization: `Bearer ${token}` })
 			}
 		}
 	)
@@ -458,6 +547,7 @@ export const searchKnowledgeFiles = async (
 			return json;
 		})
 		.catch((err) => {
+			if (signal?.aborted) return null;
 			error = err.detail;
 
 			console.error(err);
@@ -479,7 +569,7 @@ export const getKnowledgeById = async (token: string, id: string) => {
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
+			...(token && { authorization: `Bearer ${token}` })
 		}
 	})
 		.then(async (res) => {
@@ -535,7 +625,7 @@ export const searchKnowledgeFilesById = async (
 			headers: {
 				Accept: 'application/json',
 				'Content-Type': 'application/json',
-				authorization: `Bearer ${token}`
+				...(token && { authorization: `Bearer ${token}` })
 			}
 		}
 	)
@@ -568,7 +658,35 @@ export const getPendingKnowledgeFiles = async (token: string, id: string) => {
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
+			...(token && { authorization: `Bearer ${token}` })
+		}
+	})
+		.then(async (res) => {
+			if (!res.ok) throw await res.json();
+			return res.json();
+		})
+		.catch((err) => {
+			error = err.detail;
+			console.error(err);
+			return [];
+		});
+
+	if (error) {
+		throw error;
+	}
+
+	return res;
+};
+
+export const getFailedKnowledgeFiles = async (token: string, id: string) => {
+	let error = null;
+
+	const res = await fetch(`${WEBUI_API_BASE_URL}/knowledge/${id}/files/failed`, {
+		method: 'GET',
+		headers: {
+			Accept: 'application/json',
+			'Content-Type': 'application/json',
+			...(token && { authorization: `Bearer ${token}` })
 		}
 	})
 		.then(async (res) => {
@@ -593,7 +711,7 @@ export const streamPendingKnowledgeFiles = async (token: string, id: string) => 
 		method: 'GET',
 		headers: {
 			Accept: 'text/event-stream',
-			authorization: `Bearer ${token}`
+			...(token && { authorization: `Bearer ${token}` })
 		}
 	});
 
@@ -605,6 +723,7 @@ export const streamPendingKnowledgeFiles = async (token: string, id: string) => 
 };
 
 type KnowledgeUpdateForm = {
+	meta?: KnowledgeMeta;
 	name?: string;
 	description?: string;
 	data?: object;
@@ -618,12 +737,13 @@ export const updateKnowledgeById = async (token: string, id: string, form: Knowl
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
+			...(token && { authorization: `Bearer ${token}` })
 		},
 		body: JSON.stringify({
 			name: form?.name ? form.name : undefined,
 			description: form?.description ? form.description : undefined,
-			data: form?.data ? form.data : undefined
+			data: form?.data ? form.data : undefined,
+			meta: form.meta
 		})
 	})
 		.then(async (res) => {
@@ -659,7 +779,7 @@ export const updateKnowledgeAccessGrants = async (
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
+			...(token && { authorization: `Bearer ${token}` })
 		},
 		body: JSON.stringify({ access_grants: accessGrants })
 	})
@@ -696,7 +816,7 @@ export const addFileToKnowledgeById = async (
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
+			...(token && { authorization: `Bearer ${token}` })
 		},
 		body: JSON.stringify(body)
 	})
@@ -729,7 +849,7 @@ export const updateFileFromKnowledgeById = async (token: string, id: string, fil
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
+			...(token && { authorization: `Bearer ${token}` })
 		},
 		body: JSON.stringify({
 			file_id: fileId
@@ -764,7 +884,7 @@ export const removeFileFromKnowledgeById = async (token: string, id: string, fil
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
+			...(token && { authorization: `Bearer ${token}` })
 		},
 		body: JSON.stringify({
 			file_id: fileId
@@ -799,7 +919,7 @@ export const resetKnowledgeById = async (token: string, id: string) => {
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
+			...(token && { authorization: `Bearer ${token}` })
 		}
 	})
 		.then(async (res) => {
@@ -835,7 +955,7 @@ export const syncKnowledgeDiff = async (
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
+			...(token && { authorization: `Bearer ${token}` })
 		},
 		body: JSON.stringify({ manifest })
 	})
@@ -872,7 +992,7 @@ export const syncKnowledgeCleanup = async (
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
+			...(token && { authorization: `Bearer ${token}` })
 		},
 		body: JSON.stringify({ file_ids: fileIds, dir_ids: dirIds })
 	})
@@ -904,7 +1024,7 @@ export const deleteKnowledgeById = async (token: string, id: string) => {
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
+			...(token && { authorization: `Bearer ${token}` })
 		}
 	})
 		.then(async (res) => {
@@ -928,69 +1048,13 @@ export const deleteKnowledgeById = async (token: string, id: string) => {
 	return res;
 };
 
-export const reindexKnowledgeFiles = async (token: string) => {
-	let error = null;
-
-	const res = await fetch(`${WEBUI_API_BASE_URL}/knowledge/reindex`, {
-		method: 'POST',
-		headers: {
-			Accept: 'application/json',
-			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
-		}
-	})
-		.then(async (res) => {
-			if (!res.ok) throw await res.json();
-			return res.json();
-		})
-		.catch((err) => {
-			error = err.detail;
-			console.error(err);
-			return null;
-		});
-
-	if (error) {
-		throw error;
-	}
-
-	return res;
-};
-
-export const reindexKnowledgeMetadata = async (token: string) => {
-	let error = null;
-
-	const res = await fetch(`${WEBUI_API_BASE_URL}/knowledge/metadata/reindex`, {
-		method: 'POST',
-		headers: {
-			Accept: 'application/json',
-			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
-		}
-	})
-		.then(async (res) => {
-			if (!res.ok) throw await res.json();
-			return res.json();
-		})
-		.catch((err) => {
-			error = err.detail;
-			console.error(err);
-			return null;
-		});
-
-	if (error) {
-		throw error;
-	}
-
-	return res;
-};
-
 export const exportKnowledgeById = async (token: string, id: string) => {
 	let error = null;
 
 	const res = await fetch(`${WEBUI_API_BASE_URL}/knowledge/${id}/export`, {
 		method: 'GET',
 		headers: {
-			authorization: `Bearer ${token}`
+			...(token && { authorization: `Bearer ${token}` })
 		}
 	})
 		.then(async (res) => {
@@ -1010,7 +1074,7 @@ export const exportKnowledgeById = async (token: string, id: string) => {
 	return res;
 };
 
-// ── Directory API ───────────────────────────────────────────────────
+// Directory API
 
 export const createKnowledgeDirectory = async (
 	token: string,
@@ -1028,7 +1092,7 @@ export const createKnowledgeDirectory = async (
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
+			...(token && { authorization: `Bearer ${token}` })
 		},
 		body: JSON.stringify(body)
 	})
@@ -1062,7 +1126,7 @@ export const updateKnowledgeDirectory = async (
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
+			...(token && { authorization: `Bearer ${token}` })
 		},
 		body: JSON.stringify(form)
 	})
@@ -1100,7 +1164,7 @@ export const deleteKnowledgeDirectory = async (
 			method: 'DELETE',
 			headers: {
 				Accept: 'application/json',
-				authorization: `Bearer ${token}`
+				...(token && { authorization: `Bearer ${token}` })
 			}
 		}
 	)
@@ -1134,7 +1198,7 @@ export const moveFileInKnowledge = async (
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
+			...(token && { authorization: `Bearer ${token}` })
 		},
 		body: JSON.stringify({
 			file_id: fileId,

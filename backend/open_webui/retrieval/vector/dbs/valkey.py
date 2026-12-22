@@ -237,7 +237,7 @@ class ValkeyClient(VectorDBBase):
         except Exception:
             pass
 
-    # ----- version checks ----------------------------------------------------
+    # Version checks
 
     @staticmethod
     def _parse_semver(version_str: str) -> tuple[int, int, int] | None:
@@ -456,6 +456,11 @@ class ValkeyClient(VectorDBBase):
                 return False
             log.warning(f'Unexpected FT.INFO response for collection {collection_name}: {e}')
             raise
+
+    def list_collections(self) -> list[str]:
+        idx_prefix = self._index_name('')
+        names = [_decode(idx) for idx in self._g['glide_ft'].list(self.client) or []]
+        return [name[len(idx_prefix) :] for name in names if name.startswith(idx_prefix)]
 
     def delete_collection(self, collection_name: str):
         index_name = self._index_name(collection_name)

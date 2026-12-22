@@ -1,8 +1,15 @@
 <script lang="ts">
+	import { getAccessToken } from '$lib/stores/session';
+	import { getPageContext, onTabLeave } from '$lib/utils/page';
+	const { goto } = getPageContext();
+
+	import CommentsDropdown from '$lib/components/comments/CommentsDropdown.svelte';
+	import type { CommentsRequest } from '$lib/components/comments/CommentsPanel.svelte';
+	let comments: CommentsRequest | null = null;
 	import { onMount, onDestroy, tick, getContext } from 'svelte';
 	import type { Writable } from 'svelte/store';
 	import type { i18n as i18nType } from 'i18next';
-	import { goto, beforeNavigate } from '$app/navigation';
+	import { beforeNavigate } from '$app/navigation';
 	import { toast } from 'svelte-sonner';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
 	import AccessButton from '$lib/components/common/AccessButton.svelte';
@@ -56,6 +63,7 @@
 	let isProduction = true;
 	let accessGrants = [];
 	let showAccessControlModal = false;
+	let savedAccessGrants = [];
 	let hasManualEdit = false;
 	let history: any[] = [];
 	let productionEntry: any = null;
@@ -131,8 +139,10 @@
 			showDiscard = true;
 		} else action();
 	};
+	const canLeave = () => !dirty || loading || window.confirm($i18n.t('Discard unsaved changes?'));
+	onTabLeave(canLeave);
 	beforeNavigate(({ cancel }) => {
-		if (dirty && !loading && !window.confirm($i18n.t('Discard unsaved changes?'))) cancel();
+		if (!canLeave()) cancel();
 	});
 
 	const validateCommandString = (value: string) => /^[a-zA-Z0-9_-]+$/.test(value);
@@ -147,7 +157,7 @@
 		historyError = false;
 		const page = reset ? 0 : historyPage;
 		try {
-			const entries = await getPromptHistory(localStorage.token, prompt.id, page);
+			const entries = await getPromptHistory(getAccessToken(), prompt.id, page);
 			history = reset ? entries : [...history, ...entries];
 			historyHasMore = entries.length === 20;
 			historyPage = page + 1;
@@ -156,7 +166,7 @@
 					history.find((entry) => entry.id === prompt.version_id) ||
 					(productionEntry?.id === prompt.version_id
 						? productionEntry
-						: await getPromptHistoryEntry(localStorage.token, prompt.id, prompt.version_id));
+						: await getPromptHistoryEntry(getAccessToken(), prompt.id, prompt.version_id));
 			}
 		} catch (error) {
 			historyError = true;
@@ -194,7 +204,7 @@
 		const toId = prompt.version_id;
 		comparing = true;
 		try {
-			const result = await getPromptDiff(localStorage.token, prompt.id, fromId, toId);
+			const result = await getPromptDiff(getAccessToken(), prompt.id, fromId, toId);
 			if (selectedVersionId !== fromId || prompt.version_id !== toId || editingHistory) return;
 			const before = result.from_snapshot as Record<string, unknown>;
 			const after = result.to_snapshot as Record<string, unknown>;
@@ -282,7 +292,7 @@
 		try {
 			await metadataSave;
 			const result = await setProductionPromptVersion(
-				localStorage.token,
+				getAccessToken(),
 				prompt.id,
 				selectedHistoryEntry.id
 			);
@@ -303,7 +313,7 @@
 		if (disabled || loading || historyId === prompt.version_id) return;
 		loading = true;
 		try {
-			await deletePromptHistoryVersion(localStorage.token, prompt.id, historyId);
+			await deletePromptHistoryVersion(getAccessToken(), prompt.id, historyId);
 			if (selectedHistoryEntry?.id === historyId) selectVersion();
 			await loadHistory(true);
 			toast.success($i18n.t('Version deleted'));
@@ -327,6 +337,7 @@
 		if (debounceTimer) clearTimeout(debounceTimer);
 		debounceTimer = setTimeout(() => {
 			metadataSave = metadataSave.then(async () => {
+				if (!name.trim()) return;
 				if (!validateCommandString(command)) {
 					toast.error(
 						$i18n.t('Only alphanumeric characters and hyphens are allowed in the command string.')
@@ -339,7 +350,7 @@
 					savedTags = tags;
 				try {
 					const result = await updatePromptMetadata(
-						localStorage.token,
+						getAccessToken(),
 						prompt.id,
 						savedName,
 						savedCommand,
@@ -371,7 +382,7 @@
 		ready = true;
 		if (edit) await loadHistory(true);
 		try {
-			const result = await getPromptTags(localStorage.token);
+			const result = await getPromptTags(getAccessToken());
 			suggestionTags = (result || []).map((tag: string) => ({ name: tag }));
 		} catch (error) {
 			console.error('Failed to load prompt tags:', error);
@@ -401,9 +412,11 @@
 	onChange={async () => {
 		if (edit && prompt?.id) {
 			try {
-				await updatePromptAccessGrants(localStorage.token, prompt.id, accessGrants);
+				const saved = await updatePromptAccessGrants(getAccessToken(), prompt.id, accessGrants);
+				savedAccessGrants = structuredClone(saved.access_grants);
 				toast.success($i18n.t('Saved'));
 			} catch (error) {
+				accessGrants = structuredClone(savedAccessGrants);
 				toast.error(`${error}`);
 			}
 		}
@@ -445,27 +458,37 @@
 	>
 		<div class="flex min-h-7 shrink-0 items-center justify-between gap-2">
 			{#if modal}
-				<span class="text-xs text-gray-500"
+				<span class="text-xs text-base-500"
 					>{clone ? $i18n.t('Clone Prompt') : $i18n.t('Create Prompt')}</span
 				>
 			{:else}
 				<button
 					type="button"
-					class="flex h-6 w-fit shrink-0 items-center gap-1 whitespace-nowrap rounded-md text-xs text-gray-400 transition-colors hover:text-gray-700 dark:text-gray-600 dark:hover:text-gray-300"
+					class="flex h-6 w-fit shrink-0 items-center gap-1 whitespace-nowrap rounded-md text-xs text-base-400 transition-colors hover:text-base-700 dark:text-base-600 dark:hover:text-base-300"
 					on:click={() => goto('/workspace/prompts')}
 				>
 					<ChevronLeft className="size-3" strokeWidth="2" />{$i18n.t('Back')}
 				</button>
 			{/if}
-			<div class="flex shrink-0 items-center gap-1 pr-0.5">
+			<div class="flex shrink-0 items-center gap-1 pe-0.5">
+				{#if edit && prompt?.id}<CommentsDropdown
+						bind:view={comments}
+						deepLink={!modal}
+						wrapperClassName="me-2"
+						resource={{ resource_type: 'prompt', resource_id: prompt.id }}
+					/>{/if}
+
 				{#if !disabled}{#if $user?.permissions?.sharing?.prompts || $user?.role === 'admin'}<AccessButton
-							on:click={() => (showAccessControlModal = true)}
+							on:click={() => {
+								savedAccessGrants = structuredClone(accessGrants);
+								showAccessControlModal = true;
+							}}
 						/>{/if}
-				{:else}<span class="px-2 py-1 text-xs text-gray-500">{$i18n.t('Read Only')}</span>{/if}
+				{:else}<span class="px-2 py-1 text-xs text-base-500">{$i18n.t('Read Only')}</span>{/if}
 				{#if modal}<button
 						type="button"
 						aria-label={$i18n.t('Close')}
-						class="p-1 text-gray-500 hover:text-gray-900 dark:hover:text-gray-100"
+						class="p-1 text-base-500 hover:text-base-900 dark:hover:text-base-100"
 						on:click={() => confirmDiscard(() => onCancel())}><XMark className="size-4" /></button
 					>{/if}
 			</div>
@@ -483,7 +506,7 @@
 				required
 				{disabled}
 			/>
-			<div class="mt-0.5 flex min-w-0 items-center gap-2 text-xs text-gray-500">
+			<div class="mt-0.5 flex min-w-0 items-center gap-2 text-xs text-base-500">
 				<Tooltip
 					className="min-w-0 flex-1"
 					content={`${$i18n.t('Only alphanumeric characters and hyphens are allowed')} - ${$i18n.t(
@@ -516,7 +539,7 @@
 					<Tooltip className="min-w-0 max-w-[45%]" content={$i18n.t('Click to copy ID')}>
 						<button
 							type="button"
-							class="w-full truncate font-mono text-xs text-gray-400 hover:text-gray-700 dark:hover:text-gray-300"
+							class="w-full truncate font-mono text-xs text-base-400 hover:text-base-700 dark:hover:text-base-300"
 							on:click={async () => {
 								if (await copyToClipboard(prompt.id))
 									toast.success($i18n.t('ID copied to clipboard'));
@@ -543,7 +566,7 @@
 		</div>
 
 		<div
-			class="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-gray-100/80 bg-white dark:border-white/[0.04] dark:bg-gray-900"
+			class="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-base-100/80 bg-base-50/60 dark:border-base-0/[0.04] dark:bg-base-0/[0.03]"
 		>
 			{#if historyDiff}
 				<VersionDiff
@@ -557,23 +580,22 @@
 					onClose={() => (historyDiff = null)}
 				/>
 			{:else}
-				<div
-					class="flex shrink-0 items-center gap-1 bg-gray-50/60 px-2.5 py-1.5 text-xs dark:bg-black"
-				>
-					<div class="min-w-0 flex-1">
+				<div class="flex shrink-0 flex-wrap items-center justify-end gap-1 px-2.5 py-1.5 text-xs">
+					<div class="min-w-0 flex-auto">
 						{#if edit}
 							<Dropdown bind:show={showHistory} align="start">
 								<button
 									type="button"
-									aria-label={$i18n.t('History')}
-									class="flex max-w-full items-center gap-2 py-0.5 text-gray-500 hover:text-gray-900 dark:hover:text-gray-100"
+									class="flex max-w-full items-center gap-2 py-0.5 text-base-500 hover:text-base-900 dark:hover:text-base-100"
 									disabled={loading}
 								>
 									<span class="truncate"
 										>{historical
 											? selectedHistoryEntry.commit_message || selectedVersionId.slice(0, 7)
 											: $i18n.t('Live')}{editingHistory ? ` · ${$i18n.t('Editing')}` : ''}</span
-									><ChevronDown className="size-3 shrink-0" />
+									>{' '}<span class="sr-only">{$i18n.t('History')}</span><ChevronDown
+										className="size-3 shrink-0"
+									/>
 								</button>
 								<div slot="content">
 									<DropdownMenu className="w-72 max-w-[calc(100vw-2rem)] max-h-80 overflow-y-auto">
@@ -588,7 +610,7 @@
 											onSelect={() => chooseVersion()}
 										/>
 										{#if history.some((entry) => entry.id !== prompt?.version_id)}<hr
-												class="border-gray-100 dark:border-gray-800"
+												class="border-base-100 dark:border-base-800"
 											/>{/if}
 										{#each history.filter((entry) => entry.id !== prompt?.version_id) as entry (entry.id)}
 											<VersionMenuItem
@@ -605,7 +627,7 @@
 											/>
 										{/each}
 										{#if historyLoading}<div
-												class="flex items-center gap-2 px-2 py-1 text-xs text-gray-500"
+												class="flex items-center gap-2 px-2 py-1 text-xs text-base-500"
 											>
 												<Spinner className="size-3" />{$i18n.t('Loading...')}
 											</div>
@@ -613,34 +635,34 @@
 												type="button"
 												on:click={() => loadHistory(historyPage === 0)}>{$i18n.t('Retry')}</button
 											>
-										{:else if !history.length}<div class="px-2 py-2 text-xs text-gray-400">
+										{:else if !history.length}<div class="px-2 py-2 text-xs text-base-400">
 												{$i18n.t('No history available')}
 											</div>
-										{:else if historyHasMore}<hr class="border-gray-100 dark:border-gray-800" />
+										{:else if historyHasMore}<hr class="border-base-100 dark:border-base-800" />
 											<button type="button" on:click={() => loadHistory()}
 												>{$i18n.t('Load more')}</button
 											>{/if}
 									</DropdownMenu>
 								</div>
 							</Dropdown>
-						{:else}<span class="text-gray-500">{$i18n.t('Prompt Content')}</span>{/if}
+						{:else}<span class="text-base-500">{$i18n.t('Prompt Content')}</span>{/if}
 					</div>
 					{#if !readOnly}
 						<button
 							type="button"
-							class="shrink-0 rounded-md px-2 py-1 text-gray-500 hover:bg-gray-100 hover:text-gray-900 disabled:opacity-50 dark:hover:bg-gray-800 dark:hover:text-gray-100"
+							class="shrink-0 rounded-md px-2 py-1 text-base-500 hover:bg-base-100 hover:text-base-900 disabled:opacity-50 dark:hover:bg-base-800 dark:hover:text-base-100"
 							disabled={!ready || loading || historyLoading}
 							on:click={compareRevision}>{$i18n.t('Compare revision')}</button
 						>
 					{/if}
 					<Tooltip
 						content={`${$i18n.t('Use')} {{${$i18n.t('variable')}}} ${$i18n.t('for placeholders')}`}
-						><span class="px-1 text-gray-400">{'{{'}{$i18n.t('variable')}{'}}'}</span></Tooltip
+						><span class="px-1 text-base-400">{'{{'}{$i18n.t('variable')}{'}}'}</span></Tooltip
 					>
 					<button
 						type="button"
 						aria-label={$i18n.t('Copy content')}
-						class="shrink-0 p-0.5 text-gray-500 hover:text-gray-900 dark:hover:text-gray-100"
+						class="shrink-0 p-0.5 text-base-500 hover:text-base-900 dark:hover:text-base-100"
 						on:click={copyContent}
 						>{#if contentCopied}<Check className="size-3.5 text-green-500" />{:else}<Clipboard
 								className="size-3.5"
@@ -668,31 +690,31 @@
 
 		{#if historical}
 			<div
-				class="flex shrink-0 flex-wrap items-center justify-between gap-2 px-1 py-2 text-xs text-gray-500"
+				class="flex shrink-0 flex-wrap items-center justify-between gap-2 px-1 py-2 text-xs text-base-500"
 			>
 				<span
 					>{selectedHistoryEntry.id.slice(0, 7)} · {renderDate(
 						selectedHistoryEntry.created_at
 					)}</span
 				>
-				{#if !editingHistory}<div class="ml-auto flex flex-wrap justify-end gap-2">
+				{#if !editingHistory}<div class="ms-auto flex flex-wrap justify-end gap-2">
 						<button
 							type="button"
-							class="flex h-7 items-center rounded-lg bg-gray-100 px-2.5 text-xs text-gray-700 disabled:opacity-60 dark:bg-gray-850 dark:text-gray-200"
+							class="flex h-7 items-center rounded-lg bg-base-100 px-2.5 text-xs text-base-700 disabled:opacity-60 dark:bg-base-850 dark:text-base-200"
 							disabled={comparing || !!historyDiff}
 							on:click={compareToCurrent}
-							>{#if comparing}<Spinner className="mr-1.5 size-3" />{/if}{$i18n.t(
+							>{#if comparing}<Spinner className="me-1.5 size-3" />{/if}{$i18n.t(
 								'Compare to current'
 							)}</button
 						>
 						{#if !disabled}
 							<button
 								type="button"
-								class="flex h-7 items-center rounded-lg bg-gray-100 px-2.5 text-xs text-gray-700 dark:bg-gray-850 dark:text-gray-200"
+								class="flex h-7 items-center rounded-lg bg-base-100 px-2.5 text-xs text-base-700 dark:bg-base-850 dark:text-base-200"
 								on:click={editVersion}>{$i18n.t('Edit as new version')}</button
 							><button
 								type="button"
-								class="flex h-7 items-center rounded-lg bg-gray-900 px-2.5 text-xs text-white transition hover:bg-black dark:bg-gray-100 dark:text-gray-900 dark:hover:bg-white"
+								class="flex h-7 items-center rounded-lg bg-base-900 px-2.5 text-xs text-base-0 transition hover:bg-base-1000 dark:bg-base-100 dark:text-base-900 dark:hover:bg-base-0"
 								on:click={() => confirmDiscard(setAsProduction)}
 								>{$i18n.t('Set as Production')}</button
 							>
@@ -709,18 +731,18 @@
 						aria-label={$i18n.t('Commit Message')}
 						bind:value={commitMessage}
 					/>{:else}<div class="flex-1"></div>{/if}
-				<div class="ml-auto flex shrink-0 items-center gap-3">
+				<div class="ms-auto flex shrink-0 items-center gap-3">
 					{#if historical}<label
-							class="flex cursor-pointer items-center gap-1.5 whitespace-nowrap text-xs text-gray-500"
+							class="flex cursor-pointer items-center gap-1.5 whitespace-nowrap text-xs text-base-500"
 							><input
 								type="checkbox"
 								bind:checked={isProduction}
-								class="size-3 rounded border-gray-300 dark:border-gray-600"
+								class="size-3 rounded border-base-300 dark:border-base-600"
 							/><span>{$i18n.t('Set as Production')}</span></label
 						>{/if}
 					<button
 						type="submit"
-						class="flex h-7 shrink-0 items-center gap-1.5 rounded-lg bg-gray-900 px-2.5 text-xs text-white transition hover:bg-black disabled:opacity-60 dark:bg-gray-100 dark:text-gray-900 dark:hover:bg-white"
+						class="flex h-7 shrink-0 items-center gap-1.5 rounded-lg bg-base-900 px-2.5 text-xs text-base-0 transition hover:bg-base-1000 disabled:opacity-60 dark:bg-base-100 dark:text-base-900 dark:hover:bg-base-0"
 						disabled={loading || !ready || historyLoading}
 					>
 						{edit ? $i18n.t('Save') : $i18n.t('Save & Create')}{#if loading}<Spinner

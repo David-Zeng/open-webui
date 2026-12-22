@@ -15,7 +15,7 @@ export const getErrorMessage = (err: any, fallback = 'Server connection failed')
 			err?.message,
 			err?.content,
 			err
-		].find((value) => typeof value === 'string') ?? fallback
+		].find((value) => typeof value === 'string' && value.trim()) ?? fallback
 	);
 };
 
@@ -76,33 +76,6 @@ export const updateOpenAIConfig = async (token: string = '', config: OpenAIConfi
 			console.error(err);
 			error = getErrorMessage(err);
 			return null;
-		});
-
-	if (error) {
-		throw error;
-	}
-
-	return res;
-};
-
-export const getOpenAIModelsDirect = async (url: string, key: string) => {
-	let error = null;
-
-	const res = await fetch(`${url}/models`, {
-		method: 'GET',
-		headers: {
-			Accept: 'application/json',
-			'Content-Type': 'application/json',
-			...(key && { authorization: `Bearer ${key}` })
-		}
-	})
-		.then(async (res) => {
-			if (!res.ok) throw await res.json();
-			return res.json();
-		})
-		.catch((err) => {
-			error = `OpenAI: ${err?.error?.message ?? 'Network Problem'}`;
-			return [];
 		});
 
 	if (error) {
@@ -183,7 +156,7 @@ export const downloadProviderModel = async (
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			Authorization: `Bearer ${token}`
+			...(token && { Authorization: `Bearer ${token}` })
 		},
 		body: JSON.stringify({ model })
 	})
@@ -219,7 +192,7 @@ export const getProviderModelDownloadStatus = async (
 			headers: {
 				Accept: 'application/json',
 				'Content-Type': 'application/json',
-				Authorization: `Bearer ${token}`
+				...(token && { Authorization: `Bearer ${token}` })
 			}
 		}
 	)
@@ -247,7 +220,7 @@ export const loadProviderModel = async (token: string, urlIdx: number, model: st
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			Authorization: `Bearer ${token}`
+			...(token && { Authorization: `Bearer ${token}` })
 		},
 		body: JSON.stringify({ model })
 	})
@@ -280,7 +253,7 @@ export const unloadProviderModel = async (
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
-			Authorization: `Bearer ${token}`
+			...(token && { Authorization: `Bearer ${token}` })
 		},
 		body: JSON.stringify({ model, ...(instanceId ? { instance_id: instanceId } : {}) })
 	})
@@ -310,7 +283,7 @@ export const deleteProviderModel = async (token: string, urlIdx: number, model: 
 			headers: {
 				Accept: 'application/json',
 				'Content-Type': 'application/json',
-				Authorization: `Bearer ${token}`
+				...(token && { Authorization: `Bearer ${token}` })
 			}
 		}
 	)
@@ -332,8 +305,7 @@ export const deleteProviderModel = async (token: string, urlIdx: number, model: 
 
 export const verifyOpenAIConnection = async (
 	token: string = '',
-	connection: Record<string, any> = {},
-	direct: boolean = false
+	connection: Record<string, any> = {}
 ) => {
 	const { url, key, config } = connection;
 	if (!url) {
@@ -343,53 +315,30 @@ export const verifyOpenAIConnection = async (
 	let error = null;
 	let res = null;
 
-	if (direct) {
-		res = await fetch(`${url}/models`, {
-			method: 'GET',
-			headers: {
-				Accept: 'application/json',
-				Authorization: `Bearer ${key}`,
-				'Content-Type': 'application/json'
-			}
+	res = await fetch(`${OPENAI_API_BASE_URL}/verify`, {
+		method: 'POST',
+		headers: {
+			Accept: 'application/json',
+			...(token && { Authorization: `Bearer ${token}` }),
+			'Content-Type': 'application/json'
+		},
+		body: JSON.stringify({
+			url,
+			key,
+			config
 		})
-			.then(async (res) => {
-				if (!res.ok) throw await res.json();
-				return res.json();
-			})
-			.catch((err) => {
-				error = `OpenAI: ${err?.error?.message ?? 'Network Problem'}`;
-				return [];
-			});
-
-		if (error) {
-			throw error;
-		}
-	} else {
-		res = await fetch(`${OPENAI_API_BASE_URL}/verify`, {
-			method: 'POST',
-			headers: {
-				Accept: 'application/json',
-				Authorization: `Bearer ${token}`,
-				'Content-Type': 'application/json'
-			},
-			body: JSON.stringify({
-				url,
-				key,
-				config
-			})
+	})
+		.then(async (res) => {
+			if (!res.ok) throw await res.json();
+			return res.json();
 		})
-			.then(async (res) => {
-				if (!res.ok) throw await res.json();
-				return res.json();
-			})
-			.catch((err) => {
-				error = `OpenAI: ${err?.error?.message ?? 'Network Problem'}`;
-				return [];
-			});
+		.catch((err) => {
+			error = `OpenAI: ${err?.detail ?? err?.error?.message ?? 'Network Problem'}`;
+			return [];
+		});
 
-		if (error) {
-			throw error;
-		}
+	if (error) {
+		throw error;
 	}
 
 	return res;
@@ -407,7 +356,7 @@ export const chatCompletion = async (
 		signal: controller.signal,
 		method: 'POST',
 		headers: {
-			Authorization: `Bearer ${token}`,
+			...(token && { Authorization: `Bearer ${token}` }),
 			'Content-Type': 'application/json'
 		},
 		body: JSON.stringify(body)
@@ -434,7 +383,7 @@ export const generateOpenAIChatCompletion = async (
 	const res = await fetch(`${url}/chat/completions`, {
 		method: 'POST',
 		headers: {
-			Authorization: `Bearer ${token}`,
+			...(token && { Authorization: `Bearer ${token}` }),
 			'Content-Type': 'application/json'
 		},
 		credentials: 'include',
@@ -467,7 +416,7 @@ export const synthesizeOpenAISpeech = async (
 	const res = await fetch(`${OPENAI_API_BASE_URL}/audio/speech`, {
 		method: 'POST',
 		headers: {
-			Authorization: `Bearer ${token}`,
+			...(token && { Authorization: `Bearer ${token}` }),
 			'Content-Type': 'application/json'
 		},
 		body: JSON.stringify({
